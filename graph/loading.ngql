@@ -1,0 +1,447 @@
+-- =====================================================================
+-- nGQL Loading — gkx_graph
+-- INSERT VERTEX / INSERT EDGE / UPSERT 模板。
+--
+-- 说明：
+-- 1) 以下为按表给出的装载模板。`<...>` 为 ETL 阶段替换的占位符。
+-- 2) JSON 数组字段（authors/inventors/applicants/participants/keywords/*_citations）
+--    必须在 ETL（Spark / NebulaGraph Exchange）中 UNWIND 成多行后，逐元素执行对应 INSERT EDGE。
+-- 3) 桩顶点（reference/citation 引用的尚不存在论文）先 INSERT 一个仅含标识的 Paper，
+--    后续真正数据到达时用 UPSERT 补全。
+-- 4) 装载顺序：先顶点（Paper/Person/Org/...），再边。
+-- 5) 溯源：每个顶点 INSERT 末尾追加 7 字段溯源块，每条边末尾追加 4 字段溯源块；
+--    每个业务顶点额外生成一条 SOURCED_FROM 边指向其 DataSource 顶点。
+--    详见文末「溯源装载」章节。`<BATCH>` = ETL 批次号，`<NOW>` = 入图时间。
+-- =====================================================================
+USE gkx_graph;
+
+-- ========== 1. 论文 ==========
+-- dwd_zh_paper → Paper
+INSERT VERTEX Paper(
+  title_en, title_zh, doi, publication_year, publication_date, language,
+  document_type, publication_type, volume, issue, start_page, end_page,
+  is_oa, abstract, source_url, source, created_time, updated_time
+) VALUES
+  "paper_<id>":("<title_en>", "<title_zh>", "<paper_identifier>", "<publication_year>",
+    "<publication_date>", <language>, "<document_type>", "<publication_type>",
+    "<volume>", "<issue>", "<start_page>", "<end_page>", <is_oa>,
+    "<abstract_en或abstract_zh>", "<source_url>", "zh_paper",
+    "<created_time>", "<updated_time>");
+
+-- dwd_en_paper → Paper
+INSERT VERTEX Paper(
+  title_en, title_zh, doi, publication_year, publication_date, language,
+  document_type, publication_type, volume, issue, start_page, end_page,
+  is_oa, abstract, source_url, source, created_time, updated_time
+) VALUES
+  "paper_<id>":("<title_en>", "<title_cn>", "<paper_unique_id>", "<publication_year>",
+    "<publication_time>", "<language>", "<document_type>", "<publication_type>",
+    "<volume>", "<issue>", "<start_page>", "<end_page>", <is_oa>,
+    "<abstract_en>", "<paper_url>", "en_paper",
+    "<created_time>", "<updated_time>");
+
+-- dwd_zh_paper_author → Person（作者）+ AUTHORED_BY + AFFILIATED_WITH
+INSERT VERTEX Person(name_en, name_zh, email, status) VALUES
+  "person_<author_id>":("<author_en_name>", "<author_zh_name>", "<author_email[0]>", 1);
+
+INSERT EDGE AUTHORED_BY(author_order, is_corresponding) VALUES
+  "paper_<paper_id>"->"person_<author_id>":(<author_order>, <is_corresponding_author>);
+
+INSERT EDGE AFFILIATED_WITH(affiliation_name, source) VALUES
+  "person_<author_id>"->"org_<credit_code或hash(affiliation_name)>":("<affiliation_name>", "paper_author");
+
+-- dwd_zh_journal → Journal
+INSERT VERTEX Journal(
+  journal_id, name_en, name_zh, abbreviation, issn, eissn, country, founded_year,
+  impact_index, quartile, is_sci, is_warning, is_review, publication_cycle,
+  sponsor, citation_count, data_source, created_time, updated_time
+) VALUES
+  "journal_<journal_id>":(<journal_id>, "<journal_en_name>", "<journal_zh_name>",
+    "<abbreviation>", "<issn>", "<eissn>", "<country>", <founded_year>,
+    <impact_index>, "<quartile>", <is_sci>, <is_warning>, <is_review_journal>,
+    "<publication_cycle>", "<sponsor>", <citation_count>, "<data_source>",
+    "<created_time>", "<updated_time>");
+
+-- PUBLISHED_IN 边
+INSERT EDGE PUBLISHED_IN(volume, issue, start_page, end_page, publication_year) VALUES
+  "paper_<paper_id>"->"journal_<journal_id>":("<volume>", "<issue>", "<start_page>", "<end_page>", "<publication_year>");
+
+-- dwd_zh_paper_reference → CITES（终点不存在则先建桩）
+INSERT VERTEX Paper(title_en, source) VALUES "paper_<reference_identifier>":("<reference_zh_title>", "stub");
+INSERT EDGE CITES(ref_identifier) VALUES
+  "paper_<paper_id>"->"paper_<reference_identifier>":("<reference_identifier>");
+
+-- dwd_zh_paper_citation → CITED_BY
+INSERT EDGE CITED_BY(citation_identifier) VALUES
+  "paper_<paper_id>"->"paper_<citation_identifier>":("<citation_identifier>");
+
+-- dwd_zh_paper_related → RELATED_TO
+INSERT EDGE RELATED_TO() VALUES
+  "paper_<paper_id>"->"paper_<related_paper_identifier>":();
+
+-- dwd_zh_paper_category → Keyword + HAS_KEYWORD（keywords UNWIND）
+INSERT VERTEX Keyword(keyword) VALUES "keyword_<md5(kw)>":("<kw>");
+INSERT EDGE HAS_KEYWORD() VALUES "paper_<paper_id>"->"keyword_<md5(kw)>":();
+
+-- ========== 2. 学者 ==========
+-- dwd_scholar → Person
+INSERT VERTEX Person(
+  name_en, name_zh, avatar, bio, scholar_org, paper_nums, citation_nums, h_index, status, create_time, update_time
+) VALUES
+  "person_<scholar_id>":("<name_en>", "<name_zh>", "<avatar>", "<bio_zh或bio>",
+    "<scholar_org_name_zh>", <paper_nums>, <citation_nums>, <h_index>, <status>,
+    "<create_time>", "<update_time>");
+
+-- dwd_scholar_talent_flag → UPSERT Person.is_academician
+UPSERT VERTEX ON person_<scholar_id> SET is_academician = "<academician>";
+
+-- dwd_scholar_coauthor → COAUTHOR_WITH
+INSERT EDGE COAUTHOR_WITH(co_paper_count) VALUES
+  "person_<scholar_id>"->"person_<co_scholar_id>":(<co_paper_count>);
+
+-- dwd_scholar_paper_relation → AUTHORED_BY
+-- paper_id 取 1.x 论文库 id 空间，paper_{paper_id} 直接连到 1.x 已建好的 Paper 顶点
+-- ⚠ 待确认：paper_id=1.x id 系推断，接数后抽样核对（见 mapping.md 2.5），不命中则改回建桩 + SAME_AS
+INSERT EDGE AUTHORED_BY(author_order, is_corresponding) VALUES
+  "paper_<paper_id>"->"person_<scholar_id>":(<author_order>, 0);
+
+-- dwd_scholar_papers → 按 DOI 对齐 UPSERT 已有 paper_{id}（不新建 paper_{doi} 顶点）
+-- 归一化 doi（小写 + 去 https://doi.org/ 前缀 + trim）后匹配 1.x paper_identifier/paper_unique_id 得到 id；
+-- ⚠ 归一化规则待补：若源数据出现 urn:doi: / 全角 / 中间空格 / 带 query 等变体，须先扩展归一化再匹配，否则漏匹配
+-- coalesce(existing, new)：优先保留 1.x 已有值，仅填补空缺
+UPSERT VERTEX ON paper_<matched_id>
+  SET title_zh         = coalesce(title_zh, "<zh_name>"),
+      title_en         = coalesce(title_en, "<en_name>"),
+      abstract         = coalesce(abstract, "<zh_abstract或en_abstract>"),
+      publication_date = coalesce(publication_date, "<cover_date_start>"),
+      source_url       = coalesce(source_url, "<paper_url>");
+-- 未匹配兜底（doi 在 1.x 查不到，论文仅存在于学者库）：建 paper_{doi} 桩顶点
+-- INSERT VERTEX Paper(title_zh,title_en,abstract,publication_date,source_url,source,doi)
+--   VALUES "paper_<doi>":("<zh_name>","<en_name>","<abstract>","<cover_date_start>","<paper_url>","scholar_paper","<doi>");
+-- 后续若该论文出现在 1.x，用 SAME_AS 合并 paper_{doi} 与 paper_{id}
+
+-- ========== 3. 国内机构 ==========
+-- dwd_org_reg_info → Organization
+INSERT VERTEX Organization(
+  name_cn, external_id, province, city, address, postal_code, phone, email,
+  legal_rep, org_type, org_size, founded_year, listing_status, listed_date,
+  registered_capital, capital_currency, industry_class, org_kind, data_source, created_time, updated_time
+) VALUES
+  "org_<org_id>":("<name_cn>", "<external_id>", "<province>", "<city>", "<address>",
+    "<postal_code>", "<phone>", "<email>", "<lerep>", "<org_type>", "<org_size>",
+    <incorporation_year>, "<listing_status>", "<listing_date>",
+    <registered_capital_value>, "<capital_currency_code>", null, "domestic",
+    "<data_source>", "<created_time>", "<updated_time>");
+
+-- LEGAL_REP_OF 边
+INSERT VERTEX Person(name_zh) VALUES "person_<hash(lerep)>":("<lerep>");
+INSERT EDGE LEGAL_REP_OF() VALUES "person_<hash(lerep)>"->"org_<org_id>":();
+
+-- dwd_org_hels_info → UPSERT Organization（高校信息合并）
+UPSERT VERTEX ON org_<org_id>
+  SET name_cn = coalesce("<org_name>", name_cn),
+      name_en = coalesce("<org_name_en>", name_en),
+      org_type = coalesce("<univ_type>", org_type),
+      org_kind = "hels";
+
+-- dwd_org_shareholder_info → SHAREHOLDER_OF
+INSERT EDGE SHAREHOLDER_OF(ownership_percentage) VALUES
+  "org_<inv_org_id>"->"org_<org_id>":(<ownership_percentage>);   -- 股东为机构
+-- 或自然人股东：
+INSERT VERTEX Person(name_zh) VALUES "person_<hash(owners_name)>":("<owners_name>");
+INSERT EDGE SHAREHOLDER_OF(ownership_percentage) VALUES
+  "person_<hash(owners_name)>"->"org_<org_id>":(<ownership_percentage>);
+
+-- dwd_org_executive_info → EXECUTIVE_OF
+INSERT VERTEX Person(name_zh) VALUES "person_<hash(executives_name)>":("<executives_name>");
+INSERT EDGE EXECUTIVE_OF(position) VALUES
+  "person_<hash(executives_name)>"->"org_<org_id>":("<executives_position>");
+
+-- dwd_org_invest_info → INVESTS_IN
+INSERT EDGE INVESTS_IN(investment_amount, investment_ratio) VALUES
+  "org_<org_id>"->"org_<inv_org_id>":(<investment_amount>, <investment_ratio>);
+
+-- dwd_org_merger_acquisition_info → ACQUIRES
+INSERT EDGE ACQUIRES(ma_amount, currency_code) VALUES
+  "org_<acquiring_org_id>"->"org_<acquired_org_id>":(<ma_amount>, "<currency_code>");
+
+-- dwd_org_important_news_info → News + HAS_NEWS
+INSERT VERTEX News(title, content, source, release_date, created_time, updated_time) VALUES
+  "news_<hash(org_id+news_title)>":("<news_title>", "<news_content>", "<data_source>",
+    "<news_date>", "<created_time>", "<updated_time>");
+INSERT EDGE HAS_NEWS() VALUES
+  "org_<org_id>"->"news_<hash(org_id+news_title)>":();
+
+-- ========== 4. 事件型表 → Event + INVOLVED_IN ==========
+-- 通用模板（以 dwd_org_company_punish 为例）
+INSERT VERTEX Event(
+  event_type, title, content, case_no, case_cause, occur_date, amount, currency,
+  status, region, court_name, raw_id, data_source, created_time, updated_time
+) VALUES
+  "event_punish_<penalty_id>":("punish", null, "<penalty_content>", "<decision_no>",
+    "<violation_type>", "<penalty_date>", <fine_amount>, null,
+    "<status>", null, "<decision_org>", "<penalty_id>", "<data_source>",
+    "<created_time>", "<updated_time>");
+INSERT EDGE INVOLVED_IN(role) VALUES
+  "org_<org_id>"->"event_punish_<penalty_id>":("subject");
+
+-- dwd_org_bid_info：两方角色
+INSERT EDGE INVOLVED_IN(role) VALUES
+  "org_<tender_org_id>"->"event_bid_<hash(announcement_title)>":("tender");
+INSERT EDGE INVOLVED_IN(role) VALUES
+  "org_<winner_org_id>"->"event_bid_<hash(announcement_title)>":("winner");
+
+-- dwd_org_company_pledge：pledgor / pledgee 两方
+INSERT EDGE INVOLVED_IN(role) VALUES
+  "org_<pledgor_company_id>"->"event_pledge_<pledge_id>":("pledgor");
+INSERT EDGE INVOLVED_IN(role) VALUES
+  "org_<pledgee_company_id>"->"event_pledge_<pledge_id>":("pledgee");
+
+-- ========== 5. 海外机构 ==========
+-- dwd_forg_base_info → Organization
+INSERT VERTEX Organization(
+  name_en, name_cn, external_id, country, city, address, postal_code, phone, email,
+  org_type, founded_year, listing_status, registered_capital, capital_currency,
+  industry_class, org_kind
+) VALUES
+  "org_<org_id>":("<name_en>", "<name_alias>", "<external_id>", "<country>",
+    "<city>", "<address>", "<postal_code>", "<phone>", "<email>",
+    "<company_type>", <incorporation_year>, "<listing_status>",
+    <registered_capital_value>, "<registered_capital_currency_code>",
+    "<industry_class>", "foreign");
+
+-- dwd_forg_subsidiary_info → SUBSIDIARY_OF
+INSERT EDGE SUBSIDIARY_OF() VALUES "org_<org_id>"->"org_<affiliate>":();
+
+-- dwd_forg_beneficiary_info → BENEFICIAL_OWNER_OF
+INSERT VERTEX Person(name_zh) VALUES "person_<hash(bo_name)>":("<bo_name>");
+INSERT EDGE BENEFICIAL_OWNER_OF(direct_percent, indirect_percent, total_percent) VALUES
+  "person_<hash(bo_name)>"->"org_<org_id>":(<direct_percent>, <indirect_percent>, <total_percent>);
+
+-- dwd_forg_act_contro_info → ACTUAL_CONTROLLER_OF
+INSERT EDGE ACTUAL_CONTROLLER_OF(direct_pct, total_pct) VALUES
+  "person_<hash(entity_name)>"->"org_<org_id>":(<direct_pct_num>, <total_pct_num>);
+
+-- ========== 6. 专利 ==========
+-- dwd_patent → Patent（title/abstract 来自 dwd_patent_title/abstract）
+INSERT VERTEX Patent(
+  publication_number, application_kind, country_code, country, title, abstract,
+  language, status, granted_number, application_date, publication_date,
+  anticipated_expiration, citation_nums, cited_by_nums, db_source, create_time, update_time
+) VALUES
+  "patent_<patent_id>":("<publication_number>", "<application_kind>", "<country_code>",
+    "<country>", "<title_localized.text>", "<abstract_localized.text>",
+    "<language>", "<status>", "<granted_number>", "<application_reference.date>",
+    "<publication_reference.date>", "<anticipated_expiration>",
+    <citation_nums>, <cited_by_nums>, "<db_source>", "<create_time>", "<update_time>");
+
+-- inventors (JSON) → INVENTED_BY（UNWIND）
+INSERT VERTEX Person(name_zh) VALUES "person_<hash(inventor.name)>":("<inventor.name>");
+INSERT EDGE INVENTED_BY(sequence) VALUES
+  "patent_<patent_id>"->"person_<hash(inventor.name)>":(<inventor.sequence>);
+
+-- applicants / assignees (JSON) → APPLIED_BY（UNWIND）
+INSERT VERTEX Organization(name_cn) VALUES "org_<hash(applicant.name)>":("<applicant.name>");
+INSERT EDGE APPLIED_BY(role, sequence) VALUES
+  "patent_<patent_id>"->"org_<hash(applicant.name)>":("applicant", <applicant.sequence>);
+
+-- patent_citations (JSON) → CITES（UNWIND）
+INSERT VERTEX Patent(publication_number) VALUES "patent_<pubnum>":("<pubnum>");  -- 桩
+INSERT EDGE CITES(ref_identifier) VALUES
+  "patent_<patent_id>"->"patent_<citation.publication_number>":("<citation.publication_number>");
+
+-- keywords (JSON) → HAS_KEYWORD（UNWIND）
+INSERT VERTEX Keyword(keyword) VALUES "keyword_<md5(kw)>":("<kw>");
+INSERT EDGE HAS_KEYWORD() VALUES "patent_<patent_id>"->"keyword_<md5(kw)>":();
+
+-- ========== 7. 项目 ==========
+-- dwd_zh_project → Project
+INSERT VERTEX Project(
+  project_number, title, project_source, project_level, funded_amount, discipline,
+  discipline_code, fund_category, funded_region, approval_year, approval_time,
+  research_period, abstract, final_report_abstract, project_page_url, source, updated_time
+) VALUES
+  "project_<id>":("<project_number>", "<title>", "<project_source>", "<project_level>",
+    <funded_amount>, "<discipline>", "<discipline_code>", "<fund_category>",
+    "<funded_province>", <approval_year>, "<approval_time>", "<research_period>",
+    "<abstract>", "<final_report_abstract>", "<project_page_url>", "zh_project", "<updated_time>");
+
+-- FUNDED_BY（funded_institution）
+INSERT VERTEX Organization(name_cn) VALUES "org_<hash(funded_institution)>":("<funded_institution>");
+INSERT EDGE FUNDED_BY(funded_amount, fund_category) VALUES
+  "project_<id>"->"org_<hash(funded_institution)>":(<funded_amount>, "<fund_category>");
+
+-- LEADS（project_host）
+INSERT VERTEX Person(name_zh) VALUES "person_<hash(project_host)>":("<project_host>");
+INSERT EDGE LEADS() VALUES "project_<id>"->"person_<hash(project_host)>":();
+
+-- PARTICIPATES_IN（participating_institution JSON, UNWIND）
+INSERT EDGE PARTICIPATES_IN() VALUES "org_<hash(inst)>"->"project_<id>":();
+
+-- HAS_PARTICIPANT（participants JSON, UNWIND）
+INSERT EDGE HAS_PARTICIPANT() VALUES "project_<id>"->"person_<hash(p)>":();
+
+-- HAS_KEYWORD（keywords JSON, UNWIND）
+INSERT EDGE HAS_KEYWORD() VALUES "project_<id>"->"keyword_<md5(kw)>":();
+
+-- dwd_rel_project_paper → OUTPUT_OF
+INSERT EDGE OUTPUT_OF() VALUES "paper_<paper_id>"->"project_<project_id>":();
+
+-- dwd_rel_project_patent → OUTPUT_OF
+INSERT EDGE OUTPUT_OF() VALUES "patent_<patent_id>"->"project_<project_id>":();
+
+-- ========== 8. 政策 ==========
+-- dws_zck_policy → Policy
+INSERT VERTEX Policy(
+  title, content, abstract, keywords, pubtime, pubyear, policylevel, region,
+  pubdeptname, topic_type, doc_type, issueno, url, is_domestic, expiration_date, data_source
+) VALUES
+  "policy_<id>":("<title>", "<content>", "<abs>", "<keywords>", "<pubtime>", "<pubyear>",
+    "<policylevel>", "<region>", "<pubdeptname>", "<topic_type>", "<ma_contenttypenew>",
+    "<issueno>", "<url>", true, "<expiration_date>", "dws_zck_policy");
+
+-- ISSUED_BY
+INSERT VERTEX Organization(name_cn) VALUES "org_<hash(pubdeptname)>":("<pubdeptname>");
+INSERT EDGE ISSUED_BY() VALUES "policy_<id>"->"org_<hash(pubdeptname)>":();
+
+-- HAS_KEYWORD（keywords 拆分）
+INSERT EDGE HAS_KEYWORD() VALUES "policy_<id>"->"keyword_<md5(kw)>":();
+
+-- PARENT_POLICY（pedigree 解析）
+INSERT EDGE PARENT_POLICY() VALUES "policy_<id>"->"policy_<parent_id>":();
+
+-- dwd_zck_intl_policy → Policy
+INSERT VERTEX Policy(
+  title, content, abstract, pubtime, pubyear, region, pubdeptname, is_domestic, data_source
+) VALUES
+  "policy_<recordId>":("<FY_URLTITLE>", "<FY_CONTENT>", "<SY_ABSTRACT>", "<IR_URLDATE>",
+    "<IR_URLDATE年份>", "<SY_MEDIA_AREA>", "<SY_MEDIA_PRODUCT_NAME>", false, "dwd_zck_intl_policy");
+
+-- ========== 9. 报告 ==========
+-- dwd_zh_report → Report
+INSERT VERTEX Report(
+  title, abstract, keywords, report_type, page_count, preparation_time,
+  publication_date, language, source_org, is_domestic, updated_time
+) VALUES
+  "report_<report_id>":("<title_cn>", "<abstract_cn>", "<keywords_cn_json>",
+    "<report_type>", <page_count>, "<preparation_time>", null, "zh",
+    "<source_org_json>", true, "<updated_time>");
+
+-- REPORTED_BY（organization / source_org JSON, UNWIND）
+INSERT EDGE REPORTED_BY() VALUES "report_<report_id>"->"org_<hash(org)>":();
+
+-- dwd_en_report → Report
+INSERT VERTEX Report(
+  title, abstract, keywords, report_type, page_count, preparation_time,
+  publication_date, language, source_org, is_domestic, updated_time
+) VALUES
+  "report_<report_id>":("<title_en>", "<abstract_en>", "<keywords_en_json>",
+    "<document_type>", <page_count>, null, "<publication_date>", "en",
+    "<source_agency>", false, "<updated_time>");
+
+-- ========== 10. 产业链 ==========
+-- dwd_industry_chain_info → IndustryChain + IndustryNode + 边
+INSERT VERTEX IndustryChain(chain_name, data_source, created_time, updated_time) VALUES
+  "chain_<chain_code>":("<chain_name>", "<data_source>", "<created_time>", "<updated_time>");
+
+INSERT VERTEX IndustryNode(
+  node_name, node_type, level, node_seq, node_imp_level, node_stage, node_path, data_source, created_time, updated_time
+) VALUES
+  "node_<node_id>":("<node_name>", <node_type>, <level>, <node_seq>, <node_imp_level>,
+    <node_stage>, "<node_path>", "<data_source>", "<created_time>", "<updated_time>");
+
+INSERT EDGE HAS_NODE() VALUES "chain_<chain_code>"->"node_<node_id>":();
+INSERT EDGE CHILD_OF() VALUES "node_<node_id>"->"node_<parent_id>":();
+INSERT EDGE DOWNSTREAM_OF() VALUES "node_<node_id>"->"node_<downstream_link_code>":();
+
+-- dwd_org_industry_chain_dtl → BELONGS_TO_NODE
+INSERT EDGE BELONGS_TO_NODE(chain_score) VALUES
+  "org_<antitypic>"->"node_<node_id>":(<chain_score>);
+
+-- dwd_org_industry_chain_prod_dtl → Product + PRODUCES
+INSERT VERTEX Product(name) VALUES "product_<md5(tech_product)>":("<tech_product>");
+INSERT EDGE PRODUCES(tech_product_seq) VALUES
+  "org_<antitypic>"->"product_<md5(tech_product)>":(<tech_product_seq>);
+
+-- dwd_industry_chain_news_info → News + COVERS_CHAIN
+INSERT VERTEX News(title, summary, content, source, release_date, created_time, updated_time) VALUES
+  "news_<news_id>":("<title>", "<summary>", null, "<source>", "<relaese_date>",
+    "<created_time>", "<updated_time>");
+INSERT EDGE COVERS_CHAIN() VALUES "news_<news_id>"->"chain_<chain_code>":();
+
+-- =====================================================================
+-- 装载后：重建索引并校验
+-- =====================================================================
+-- REBUILD TAG INDEX
+--   idx_paper_title_en, idx_paper_doi, idx_person_name_en, idx_org_name_cn,
+--   idx_org_external_id, idx_journal_issn, idx_patent_pubnum, idx_policy_title,
+--   idx_event_type, idx_keyword;
+-- REBUILD EDGE INDEX eidx_authored_by_order, eidx_involved_role;
+
+-- 抽查示例：
+-- GO 1 TO 2 STEPS FROM "paper_<id>" OVER AUTHORED_BY, PUBLISHED_IN YIELD id($$), properties($$);
+-- FIND PATENT WITH PUBLICATION_NUMBER "CN123456A";
+-- MATCH (p:Paper)-[:AUTHORED_BY]->(a:Person)-[:AFFILIATED_WITH]->(o:Organization) RETURN p,a,o LIMIT 10;
+
+-- =====================================================================
+-- 溯源装载 (Provenance Loading)
+-- =====================================================================
+-- 通用：以下两个占位符由 ETL 运行时注入：
+--   <BATCH>  入图批次号，如 BATCH_20260716_01
+--   <NOW>    入图时间，如 2026-07-16T10:00:00
+
+-- ---------- 0. 预生成 DataSource 顶点（每张入图源表一个） ----------
+INSERT VERTEX DataSource(source_system, source_table, table_cn_name, tier, library, description) VALUES
+  "ds_dwd_zh_paper":("gkx_element", "dwd_zh_paper", "中文论文详情信息", "element", "gkx_element", "中文论文要素库"),
+  "ds_dwd_en_paper":("gkx_element", "dwd_en_paper", "英文论文详情信息", "element", "gkx_element", "外文论文要素库"),
+  "ds_dwd_patent":("gkx_element", "dwd_patent", "专利信息表", "element", "gkx_element", "全球专利要素库"),
+  "ds_dwd_zh_project":("gkx_element", "dwd_zh_project", "国内项目信息表", "element", "gkx_element", "国内项目要素库"),
+  "ds_dwd_org_reg_info":("gkx_element", "dwd_org_reg_info", "机构基本信息", "element", "gkx_element", "国内机构要素库"),
+  "ds_dws_zck_policy":("gkx_element", "dws_zck_policy", "国内政策信息表", "element", "gkx_element", "国内政策要素库");
+-- ... 其余源表同理
+
+-- 跨层血缘: 贴源表 -> 要素表 (DERIVED_FROM)
+INSERT EDGE DERIVED_FROM(transform, source_table, source_record_id, ingest_batch, ingest_time) VALUES
+  "ds_dwd_patent"->"ds_t_patent_raw":("element_extract", "dwd_patent", null, "<BATCH>", datetime("<NOW>"));
+
+-- ---------- 1. 顶点装载时追加溯源块 + SOURCED_FROM 边 ----------
+-- 以 dwd_zh_paper → Paper 为例（注意末尾 7 个溯源字段）：
+INSERT VERTEX Paper(
+  title_en, title_zh, doi, publication_year, publication_date, language,
+  document_type, publication_type, volume, issue, start_page, end_page,
+  is_oa, abstract, source_url, source,
+  source_system, source_table, source_record_id, ingest_batch, ingest_time, source_update_time
+) VALUES
+  "paper_<id>":("<title_en>", "<title_zh>", "<paper_identifier>", "<publication_year>",
+    "<publication_date>", <language>, "<document_type>", "<publication_type>",
+    "<volume>", "<issue>", "<start_page>", "<end_page>", <is_oa>,
+    "<abstract>", "<source_url>", "zh_paper",
+    "gkx_element", "dwd_zh_paper", "<id>", "<BATCH>", datetime("<NOW>"), "<updated_time>");
+
+-- 同步生成 SOURCED_FROM 边：Paper -> DataSource
+INSERT EDGE SOURCED_FROM(source_record_id, ingest_batch, ingest_time) VALUES
+  "paper_<id>"->"ds_dwd_zh_paper":("<id>", "<BATCH>", datetime("<NOW>"));
+
+-- ---------- 2. 边装载时追加溯源块（边的来源表独立于端点） ----------
+-- AUTHORED_BY 来自 dwd_zh_paper_author，source_record_id 取其 logic_id
+INSERT EDGE AUTHORED_BY(author_order, is_corresponding,
+  source_table, source_record_id, ingest_batch, ingest_time) VALUES
+  "paper_<paper_id>"->"person_<author_id>":(<author_order>, <is_corresponding_author>,
+    "dwd_zh_paper_author", "<logic_id>", "<BATCH>", datetime("<NOW>"));
+
+-- 事件 INVOLVED_IN 边带溯源（来源 = 对应风险/司法表）
+INSERT EDGE INVOLVED_IN(role,
+  source_table, source_record_id, ingest_batch, ingest_time) VALUES
+  "org_<org_id>"->"event_punish_<penalty_id>":("subject",
+    "dwd_org_company_punish", "<penalty_id>", "<BATCH>", datetime("<NOW>"));
+
+-- ---------- 3. 溯源查询 ----------
+-- 节点 -> 源
+-- FETCH PROP ON Paper "paper_123" YIELD Paper.source_table, Paper.source_record_id, Paper.ingest_batch;
+-- 源表 -> 全部节点
+-- MATCH (ds:DataSource)-[:SOURCED_FROM]-(v) WHERE ds.source_table="dwd_patent" RETURN v LIMIT 50;
+-- 跨层血缘
+-- MATCH (raw:DataSource)-[:DERIVED_FROM]->(elt:DataSource)-[:SOURCED_FROM]->(v)
+--   WHERE raw.source_table="t_patent_raw" RETURN elt, v LIMIT 20;
+-- 批次回滚定位
+-- MATCH (v)-[:SOURCED_FROM]->(ds) WHERE ds.ingest_batch="BATCH_20260716_01" RETURN v;

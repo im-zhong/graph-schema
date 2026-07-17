@@ -1,0 +1,106 @@
+%% 项目知识图谱拓扑 (gkx_graph) — 15 Tag + 36 Edge Type
+%% 方向 = 边方向：src -->|EDGE_NAME| dst
+%% 同名边用于多对 Tag 时分别画出（如 CITES / HAS_KEYWORD / OUTPUT_OF / SHAREHOLDER_OF）
+graph LR
+
+  subgraph 论文域["论文 / 学者 / 期刊"]
+    Paper[Paper]
+    Person[Person]
+    Journal[Journal]
+  end
+
+  subgraph 专利域["专利"]
+    Patent[Patent]
+  end
+
+  subgraph 项目域["项目"]
+    Project[Project]
+  end
+
+  subgraph 机构域["机构 / 事件 / 资讯 / 产品"]
+    Organization[Organization]
+    Event[Event]
+    News[News]
+    Product[Product]
+  end
+
+  subgraph 产业链域["产业链"]
+    Chain[IndustryChain]
+    Node[IndustryNode]
+  end
+
+  subgraph 政策报告域["政策 / 报告"]
+    Policy[Policy]
+    Report[Report]
+  end
+
+  subgraph 主题溯源["关键词 / 溯源"]
+    Keyword[Keyword]
+    DataSource[DataSource]
+  end
+
+  %% ---- 论文—人—机构—期刊 ----
+  Paper -->|AUTHORED_BY| Person
+  Person -->|AFFILIATED_WITH| Organization
+  Paper -->|PUBLISHED_IN| Journal
+  Paper -->|CITES| Paper
+  Paper -->|CITED_BY| Paper
+  Paper -->|RELATED_TO| Paper
+  Person -->|COAUTHOR_WITH| Person
+
+  %% ---- 项目 ----
+  Project -->|FUNDED_BY| Organization
+  Paper -->|OUTPUT_OF| Project
+  Patent -->|OUTPUT_OF| Project
+  Project -->|LEADS| Person
+  Project -->|HAS_PARTICIPANT| Person
+  Organization -->|PARTICIPATES_IN| Project
+
+  %% ---- 专利 ----
+  Patent -->|INVENTED_BY| Person
+  Patent -->|APPLIED_BY| Organization
+  Patent -->|CITES| Patent
+  Patent -->|CITED_BY| Patent
+
+  %% ---- 产业链 ----
+  Chain -->|HAS_NODE| Node
+  Node -->|CHILD_OF| Node
+  Node -->|DOWNSTREAM_OF| Node
+  Organization -->|BELONGS_TO_NODE| Node
+  Organization -->|PRODUCES| Product
+  News -->|COVERS_CHAIN| Chain
+
+  %% ---- 机构股权与治理 ----
+  Organization -->|SHAREHOLDER_OF| Organization
+  Person -->|SHAREHOLDER_OF| Organization
+  Organization -->|INVESTS_IN| Organization
+  Organization -->|ACQUIRES| Organization
+  Organization -->|SUBSIDIARY_OF| Organization
+  Person -->|EXECUTIVE_OF| Organization
+  Person -->|LEGAL_REP_OF| Organization
+  Person -->|BENEFICIAL_OWNER_OF| Organization
+  Person -->|ACTUAL_CONTROLLER_OF| Organization
+  Organization -->|HAS_NEWS| News
+
+  %% ---- 政策 / 报告 ----
+  Policy -->|ISSUED_BY| Organization
+  Policy -->|PARENT_POLICY| Policy
+  Report -->|REPORTED_BY| Organization
+
+  %% ---- 跨域主题 ----
+  Paper -->|HAS_KEYWORD| Keyword
+  Patent -->|HAS_KEYWORD| Keyword
+  Project -->|HAS_KEYWORD| Keyword
+  Policy -->|HAS_KEYWORD| Keyword
+  Report -->|HAS_KEYWORD| Keyword
+
+  %% ---- 事件 / 溯源 ----
+  Organization -->|INVOLVED_IN| Event
+  Paper -->|SOURCED_FROM| DataSource
+  Organization -->|SOURCED_FROM| DataSource
+  Patent -->|SOURCED_FROM| DataSource
+  Event -->|SOURCED_FROM| DataSource
+  DataSource -->|DERIVED_FROM| DataSource
+
+  %% 图例：其余业务 Tag (Person/Journal/Project/Policy/Report/Chain/Node/Product/Keyword/News)
+  %%       均有 SOURCED_FROM -> DataSource，此处只画代表，完整见 project_meta.ngql §3。

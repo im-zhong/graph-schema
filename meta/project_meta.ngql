@@ -1,0 +1,789 @@
+-- =====================================================================
+-- 项目映射元图 (Project Meta-Graph) — gkx_meta 数据装载
+-- 依赖：先执行 meta/ddl.ngql 创建 gkx_meta 空间与 schema。
+-- 模型：见 meta/meta_graph.md（列为中心 + 边类型再具化 + ENDPOINT 方向）。
+--
+-- VID 约定：
+--   GraphTag      tag_{Name}            如 tag_Paper
+--   GraphEdgeType et_{EDGE_NAME}        如 et_AUTHORED_BY
+--   SqlTable      tbl_{table_name}      如 tbl_dwd_zh_paper
+--   SqlColumn     col_{table}__{col}    如 col_dwd_zh_paper__id
+--
+-- 覆盖说明：
+--   - 结构层完整：15 GraphTag + 36 GraphEdgeType + 全部 ENDPOINT + 全部 SqlTable。
+--   - 映射层：VID/边端点/边属性 全覆盖；顶点描述属性给出关键字段，
+--     其余 1:1 描述列同模式（可由解析器自动补全，见文末说明）。
+--   - 40 张机构事件表结构同构，模板化处理（见 §事件表）。
+-- =====================================================================
+USE gkx_meta;
+
+-- =====================================================================
+-- 1. GraphTag 顶点
+-- =====================================================================
+INSERT VERTEX GraphTag(tag_name, vid_format) VALUES
+  "tag_Paper":("Paper", "paper_{id}"),
+  "tag_Person":("Person", "person_{id}"),
+  "tag_Organization":("Organization", "org_{org_id}"),
+  "tag_Journal":("Journal", "journal_{journal_id}"),
+  "tag_Patent":("Patent", "patent_{patent_id}"),
+  "tag_Project":("Project", "project_{id}"),
+  "tag_Policy":("Policy", "policy_{id}"),
+  "tag_Report":("Report", "report_{report_id}"),
+  "tag_IndustryChain":("IndustryChain", "chain_{chain_code}"),
+  "tag_IndustryNode":("IndustryNode", "node_{node_id}"),
+  "tag_Product":("Product", "product_{md5(name)}"),
+  "tag_Keyword":("Keyword", "keyword_{md5(kw)}"),
+  "tag_News":("News", "news_{news_id}"),
+  "tag_Event":("Event", "event_{table}_{raw_id}"),
+  "tag_DataSource":("DataSource", "ds_{source_table}");
+
+-- =====================================================================
+-- 2. GraphEdgeType 顶点（再具化）
+-- =====================================================================
+INSERT VERTEX GraphEdgeType(edge_name) VALUES
+  "et_AUTHORED_BY":("AUTHORED_BY"),
+  "et_AFFILIATED_WITH":("AFFILIATED_WITH"),
+  "et_PUBLISHED_IN":("PUBLISHED_IN"),
+  "et_CITES":("CITES"),
+  "et_CITED_BY":("CITED_BY"),
+  "et_RELATED_TO":("RELATED_TO"),
+  "et_COAUTHOR_WITH":("COAUTHOR_WITH"),
+  "et_FUNDED_BY":("FUNDED_BY"),
+  "et_OUTPUT_OF":("OUTPUT_OF"),
+  "et_LEADS":("LEADS"),
+  "et_HAS_PARTICIPANT":("HAS_PARTICIPANT"),
+  "et_PARTICIPATES_IN":("PARTICIPATES_IN"),
+  "et_INVENTED_BY":("INVENTED_BY"),
+  "et_APPLIED_BY":("APPLIED_BY"),
+  "et_HAS_NODE":("HAS_NODE"),
+  "et_CHILD_OF":("CHILD_OF"),
+  "et_DOWNSTREAM_OF":("DOWNSTREAM_OF"),
+  "et_BELONGS_TO_NODE":("BELONGS_TO_NODE"),
+  "et_PRODUCES":("PRODUCES"),
+  "et_COVERS_CHAIN":("COVERS_CHAIN"),
+  "et_SHAREHOLDER_OF":("SHAREHOLDER_OF"),
+  "et_INVESTS_IN":("INVESTS_IN"),
+  "et_ACQUIRES":("ACQUIRES"),
+  "et_SUBSIDIARY_OF":("SUBSIDIARY_OF"),
+  "et_EXECUTIVE_OF":("EXECUTIVE_OF"),
+  "et_LEGAL_REP_OF":("LEGAL_REP_OF"),
+  "et_BENEFICIAL_OWNER_OF":("BENEFICIAL_OWNER_OF"),
+  "et_ACTUAL_CONTROLLER_OF":("ACTUAL_CONTROLLER_OF"),
+  "et_HAS_NEWS":("HAS_NEWS"),
+  "et_ISSUED_BY":("ISSUED_BY"),
+  "et_PARENT_POLICY":("PARENT_POLICY"),
+  "et_REPORTED_BY":("REPORTED_BY"),
+  "et_HAS_KEYWORD":("HAS_KEYWORD"),
+  "et_INVOLVED_IN":("INVOLVED_IN"),
+  "et_SOURCED_FROM":("SOURCED_FROM"),
+  "et_DERIVED_FROM":("DERIVED_FROM");
+
+-- =====================================================================
+-- 3. ENDPOINT 边（方向 = src Tag -> EdgeType -> dst Tag）
+--    GraphTag -ENDPOINT-> GraphEdgeType -ENDPOINT-> GraphTag
+-- =====================================================================
+INSERT EDGE ENDPOINT() VALUES
+  -- 论文—人—机构—期刊
+  "tag_Paper"->"et_AUTHORED_BY"->"tag_Person":(),
+  "tag_Person"->"et_AFFILIATED_WITH"->"tag_Organization":(),
+  "tag_Paper"->"et_PUBLISHED_IN"->"tag_Journal":(),
+  "tag_Paper"->"et_CITES"->"tag_Paper":(),
+  "tag_Patent"->"et_CITES"->"tag_Patent":(),
+  "tag_Paper"->"et_CITED_BY"->"tag_Paper":(),
+  "tag_Patent"->"et_CITED_BY"->"tag_Patent":(),
+  "tag_Paper"->"et_RELATED_TO"->"tag_Paper":(),
+  "tag_Person"->"et_COAUTHOR_WITH"->"tag_Person":(),
+  -- 项目
+  "tag_Project"->"et_FUNDED_BY"->"tag_Organization":(),
+  "tag_Paper"->"et_OUTPUT_OF"->"tag_Project":(),
+  "tag_Patent"->"et_OUTPUT_OF"->"tag_Project":(),
+  "tag_Project"->"et_LEADS"->"tag_Person":(),
+  "tag_Project"->"et_HAS_PARTICIPANT"->"tag_Person":(),
+  "tag_Organization"->"et_PARTICIPATES_IN"->"tag_Project":(),
+  -- 专利
+  "tag_Patent"->"et_INVENTED_BY"->"tag_Person":(),
+  "tag_Patent"->"et_APPLIED_BY"->"tag_Organization":(),
+  -- 产业链
+  "tag_IndustryChain"->"et_HAS_NODE"->"tag_IndustryNode":(),
+  "tag_IndustryNode"->"et_CHILD_OF"->"tag_IndustryNode":(),
+  "tag_IndustryNode"->"et_DOWNSTREAM_OF"->"tag_IndustryNode":(),
+  "tag_Organization"->"et_BELONGS_TO_NODE"->"tag_IndustryNode":(),
+  "tag_Organization"->"et_PRODUCES"->"tag_Product":(),
+  "tag_News"->"et_COVERS_CHAIN"->"tag_IndustryChain":(),
+  -- 机构股权与治理
+  "tag_Organization"->"et_SHAREHOLDER_OF"->"tag_Organization":(),
+  "tag_Person"->"et_SHAREHOLDER_OF"->"tag_Organization":(),
+  "tag_Organization"->"et_INVESTS_IN"->"tag_Organization":(),
+  "tag_Organization"->"et_ACQUIRES"->"tag_Organization":(),
+  "tag_Organization"->"et_SUBSIDIARY_OF"->"tag_Organization":(),
+  "tag_Person"->"et_EXECUTIVE_OF"->"tag_Organization":(),
+  "tag_Person"->"et_LEGAL_REP_OF"->"tag_Organization":(),
+  "tag_Person"->"et_BENEFICIAL_OWNER_OF"->"tag_Organization":(),
+  "tag_Person"->"et_ACTUAL_CONTROLLER_OF"->"tag_Organization":(),
+  "tag_Organization"->"et_HAS_NEWS"->"tag_News":(),
+  -- 政策 / 报告
+  "tag_Policy"->"et_ISSUED_BY"->"tag_Organization":(),
+  "tag_Policy"->"et_PARENT_POLICY"->"tag_Policy":(),
+  "tag_Report"->"et_REPORTED_BY"->"tag_Organization":(),
+  -- 跨域主题
+  "tag_Paper"->"et_HAS_KEYWORD"->"tag_Keyword":(),
+  "tag_Patent"->"et_HAS_KEYWORD"->"tag_Keyword":(),
+  "tag_Project"->"et_HAS_KEYWORD"->"tag_Keyword":(),
+  "tag_Policy"->"et_HAS_KEYWORD"->"tag_Keyword":(),
+  "tag_Report"->"et_HAS_KEYWORD"->"tag_Keyword":(),
+  -- 事件 / 溯源
+  "tag_Organization"->"et_INVOLVED_IN"->"tag_Event":(),
+  "tag_Paper"->"et_SOURCED_FROM"->"tag_DataSource":(),
+  "tag_Person"->"et_SOURCED_FROM"->"tag_DataSource":(),
+  "tag_Organization"->"et_SOURCED_FROM"->"tag_DataSource":(),
+  "tag_Journal"->"et_SOURCED_FROM"->"tag_DataSource":(),
+  "tag_Patent"->"et_SOURCED_FROM"->"tag_DataSource":(),
+  "tag_Project"->"et_SOURCED_FROM"->"tag_DataSource":(),
+  "tag_Policy"->"et_SOURCED_FROM"->"tag_DataSource":(),
+  "tag_Report"->"et_SOURCED_FROM"->"tag_DataSource":(),
+  "tag_IndustryChain"->"et_SOURCED_FROM"->"tag_DataSource":(),
+  "tag_IndustryNode"->"et_SOURCED_FROM"->"tag_DataSource":(),
+  "tag_Product"->"et_SOURCED_FROM"->"tag_DataSource":(),
+  "tag_Keyword"->"et_SOURCED_FROM"->"tag_DataSource":(),
+  "tag_News"->"et_SOURCED_FROM"->"tag_DataSource":(),
+  "tag_Event"->"et_SOURCED_FROM"->"tag_DataSource":(),
+  "tag_DataSource"->"et_DERIVED_FROM"->"tag_DataSource":();
+
+-- =====================================================================
+-- 4. SqlTable 顶点（全部源表）
+-- =====================================================================
+-- 4.1 中文论文
+INSERT VERTEX SqlTable(table_name, table_cn_name, library, tier) VALUES
+  "tbl_dwd_zh_paper":("dwd_zh_paper","中文论文详情信息","gkx_element","element"),
+  "tbl_dwd_zh_paper_title":("dwd_zh_paper_title","中文论文标题信息","gkx_element","element"),
+  "tbl_dwd_zh_paper_abstract":("dwd_zh_paper_abstract","中文论文摘要信息","gkx_element","element"),
+  "tbl_dwd_zh_paper_author":("dwd_zh_paper_author","中文文献作者详情","gkx_element","element"),
+  "tbl_dwd_zh_journal":("dwd_zh_journal","中文期刊详情信息","gkx_element","element"),
+  "tbl_dwd_zh_paper_reference":("dwd_zh_paper_reference","中文论文参考文献","gkx_element","element"),
+  "tbl_dwd_zh_paper_citation":("dwd_zh_paper_citation","中文论文引用文献","gkx_element","element"),
+  "tbl_dwd_zh_paper_category":("dwd_zh_paper_category","中文论文分类信息","gkx_element","element"),
+  "tbl_dwd_zh_paper_related":("dwd_zh_paper_related","中文论文关联文献","gkx_element","element");
+-- 4.2 外文论文
+INSERT VERTEX SqlTable(table_name, table_cn_name, library, tier) VALUES
+  "tbl_dwd_en_paper":("dwd_en_paper","英文论文详情信息","gkx_element","element"),
+  "tbl_dwd_en_paper_title":("dwd_en_paper_title","英文论文标题信息","gkx_element","element"),
+  "tbl_dwd_en_paper_abstract":("dwd_en_paper_abstract","英文论文摘要信息","gkx_element","element"),
+  "tbl_dwd_en_paper_author":("dwd_en_paper_author","英文文献作者详情","gkx_element","element"),
+  "tbl_dwd_en_journal":("dwd_en_journal","英文期刊详情信息","gkx_element","element"),
+  "tbl_dwd_en_paper_reference":("dwd_en_paper_reference","英文论文参考文献","gkx_element","element"),
+  "tbl_dwd_en_paper_citation":("dwd_en_paper_citation","英文论文引用文献","gkx_element","element"),
+  "tbl_dwd_en_paper_funding":("dwd_en_paper_funding","英文论文基金信息","gkx_element","element"),
+  "tbl_dwd_en_paper_category":("dwd_en_paper_category","英文论文分类信息","gkx_element","element"),
+  "tbl_dwd_en_paper_related":("dwd_en_paper_related","英文论文关联文献","gkx_element","element");
+-- 4.3 报告
+INSERT VERTEX SqlTable(table_name, table_cn_name, library, tier) VALUES
+  "tbl_dwd_zh_report":("dwd_zh_report","中文科技报告信息表","gkx_element","element"),
+  "tbl_dwd_en_report":("dwd_en_report","外文科技报告信息表","gkx_element","element");
+-- 4.4 学者（人才）
+INSERT VERTEX SqlTable(table_name, table_cn_name, library, tier) VALUES
+  "tbl_dwd_scholar":("dwd_scholar","学者","gkx_element","element"),
+  "tbl_dwd_scholar_talent_flag":("dwd_scholar_talent_flag","学者人才标识","gkx_element","element"),
+  "tbl_dwd_scholar_research_direction":("dwd_scholar_research_direction","学者研究方向","gkx_element","element"),
+  "tbl_dwd_scholar_paper_relation":("dwd_scholar_paper_relation","学者论文关系","gkx_element","element"),
+  "tbl_dwd_scholar_papers":("dwd_scholar_papers","论文信息","gkx_element","element"),
+  "tbl_dwd_scholar_coauthor":("dwd_scholar_coauthor","学者合作者关系","gkx_element","element");
+-- 4.5 产业链
+INSERT VERTEX SqlTable(table_name, table_cn_name, library, tier) VALUES
+  "tbl_dwd_industry_chain_info":("dwd_industry_chain_info","产业链图谱","gkx_element","element"),
+  "tbl_dwd_org_industry_chain_dtl":("dwd_org_industry_chain_dtl","产业关联企业信息","gkx_element","element"),
+  "tbl_dwd_org_industry_chain_prod_dtl":("dwd_org_industry_chain_prod_dtl","产业链企业关联产品","gkx_element","element"),
+  "tbl_dwd_industry_chain_news_info":("dwd_industry_chain_news_info","产业动态资讯","gkx_element","element");
+-- 4.6 专利
+INSERT VERTEX SqlTable(table_name, table_cn_name, library, tier) VALUES
+  "tbl_dwd_patent":("dwd_patent","专利信息表","gkx_element","element"),
+  "tbl_dwd_patent_title":("dwd_patent_title","专利标题信息表","gkx_element","element"),
+  "tbl_dwd_patent_abstract":("dwd_patent_abstract","专利摘要信息表","gkx_element","element"),
+  "tbl_dwd_patent_legal":("dwd_patent_legal","法律状态信息表","gkx_element","element"),
+  "tbl_dwd_patent_family":("dwd_patent_family","专利家族信息表","gkx_element","element");
+-- 4.7 政策
+INSERT VERTEX SqlTable(table_name, table_cn_name, library, tier) VALUES
+  "tbl_dws_zck_policy":("dws_zck_policy","国内政策信息表","gkx_element","element"),
+  "tbl_dwd_zck_intl_policy":("dwd_zck_intl_policy","国际政策信息表","gkx_element","element");
+-- 4.8 项目
+INSERT VERTEX SqlTable(table_name, table_cn_name, library, tier) VALUES
+  "tbl_dwd_zh_project":("dwd_zh_project","国内项目信息表","gkx_element","element"),
+  "tbl_dwd_zh_project_output":("dwd_zh_project_output","国内项目-产出信息","gkx_element","element"),
+  "tbl_dwd_rel_project_paper":("dwd_rel_project_paper","项目-论文关联表","gkx_element","element"),
+  "tbl_dwd_rel_project_patent":("dwd_rel_project_patent","项目-专利关联表","gkx_element","element"),
+  "tbl_dwd_en_project":("dwd_en_project","国外项目信息表","gkx_element","element"),
+  "tbl_dwd_en_project_output":("dwd_en_project_output","国外项目-产出信息","gkx_element","element");
+-- 4.9 国内机构（含事件表）
+INSERT VERTEX SqlTable(table_name, table_cn_name, library, tier) VALUES
+  "tbl_dwd_org_reg_info":("dwd_org_reg_info","机构基本信息","gkx_element","element"),
+  "tbl_dwd_org_shareholder_info":("dwd_org_shareholder_info","股东信息","gkx_element","element"),
+  "tbl_dwd_org_executive_info":("dwd_org_executive_info","高管信息","gkx_element","element"),
+  "tbl_dwd_org_org_product_info":("dwd_org_org_product_info","经营信息","gkx_element","element"),
+  "tbl_dwd_org_annual_financial_info":("dwd_org_annual_financial_info","年报财务信息","gkx_element","element"),
+  "tbl_dwd_org_important_news_info":("dwd_org_important_news_info","重点资讯","gkx_element","element"),
+  "tbl_dwd_org_changerecord_info":("dwd_org_changerecord_info","工商变更信息","gkx_element","element"),
+  "tbl_dwd_org_merger_acquisition_info":("dwd_org_merger_acquisition_info","并购事件","gkx_element","element"),
+  "tbl_dwd_org_financing_info":("dwd_org_financing_info","融资事件","gkx_element","element"),
+  "tbl_dwd_org_invest_info":("dwd_org_invest_info","投资事件","gkx_element","element"),
+  "tbl_dwd_org_bid_info":("dwd_org_bid_info","招投标事件","gkx_element","element"),
+  "tbl_dwd_org_recruit_info":("dwd_org_recruit_info","招聘信息","gkx_element","element"),
+  "tbl_dwd_org_hels_info":("dwd_org_hels_info","高校/科研机构信息","gkx_element","element"),
+  "tbl_dwd_org_tag_info":("dwd_org_tag_info","机构标签表","gkx_element","element"),
+  "tbl_dwd_org_stock_base":("dwd_org_stock_base","上市企业基本信息","gkx_element","element"),
+  "tbl_dwd_org_stock_finance_info":("dwd_org_stock_finance_info","上市企业主要财务指标","gkx_element","element"),
+  "tbl_dwd_org_company_abnormal":("dwd_org_company_abnormal","经营异常","gkx_element","element"),
+  "tbl_dwd_org_company_punish":("dwd_org_company_punish","行政处罚","gkx_element","element"),
+  "tbl_dwd_org_company_illegal":("dwd_org_company_illegal","严重违法","gkx_element","element"),
+  "tbl_dwd_org_risk_tax_punish":("dwd_org_risk_tax_punish","税收违法","gkx_element","element"),
+  "tbl_dwd_org_opt_judicial_case":("dwd_org_opt_judicial_case","司法案件","gkx_element","element"),
+  "tbl_dwd_org_risk_shixin":("dwd_org_risk_shixin","失信被执行人","gkx_element","element"),
+  "tbl_dwd_org_risk_zhixing":("dwd_org_risk_zhixing","被执行人","gkx_element","element"),
+  "tbl_dwd_org_risk_xianxiao":("dwd_org_risk_xianxiao","限制高消费","gkx_element","element"),
+  "tbl_dwd_org_risk_lawsuit":("dwd_org_risk_lawsuit","裁判文书","gkx_element","element"),
+  "tbl_dwd_org_risk_court_filed_case":("dwd_org_risk_court_filed_case","法院立案","gkx_element","element"),
+  "tbl_dwd_org_risk_court_notice":("dwd_org_risk_court_notice","开庭公告","gkx_element","element"),
+  "tbl_dwd_org_risk_court_announcement":("dwd_org_risk_court_announcement","法院公告","gkx_element","element"),
+  "tbl_dwd_org_company_justice":("dwd_org_company_justice","股权冻结","gkx_element","element"),
+  "tbl_dwd_org_company_pledge":("dwd_org_company_pledge","股权出质","gkx_element","element"),
+  "tbl_dwd_org_risk_zhongben":("dwd_org_risk_zhongben","终本案件","gkx_element","element"),
+  "tbl_dwd_org_company_chattel":("dwd_org_company_chattel","动产抵押","gkx_element","element"),
+  "tbl_dwd_org_tb_judicial_sale":("dwd_org_tb_judicial_sale","司法拍卖","gkx_element","element"),
+  "tbl_dwd_org_tb_judicial_sale_info_company":("dwd_org_tb_judicial_sale_info_company","司法拍卖当事人","gkx_element","element"),
+  "tbl_dwd_org_bankruptcy_public_cases":("dwd_org_bankruptcy_public_cases","破产案件","gkx_element","element"),
+  "tbl_dwd_org_bankruptcy_public_cases_list":("dwd_org_bankruptcy_public_cases_list","破产案件当事人","gkx_element","element"),
+  "tbl_dwd_org_risk_lawsuit_list":("dwd_org_risk_lawsuit_list","裁判文书当事人","gkx_element","element"),
+  "tbl_dwd_org_risk_court_filed_case_litigant":("dwd_org_risk_court_filed_case_litigant","法院立案当事人","gkx_element","element"),
+  "tbl_dwd_org_risk_court_notice_list":("dwd_org_risk_court_notice_list","开庭公告当事人","gkx_element","element"),
+  "tbl_dwd_org_risk_court_announcement_list":("dwd_org_risk_court_announcement_list","法院公告当事人","gkx_element","element");
+-- 4.10 国外机构
+INSERT VERTEX SqlTable(table_name, table_cn_name, library, tier) VALUES
+  "tbl_dwd_forg_base_info":("dwd_forg_base_info","海外机构基本信息","gkx_element","element"),
+  "tbl_dwd_forg_shareholder_info":("dwd_forg_shareholder_info","海外机构股东股权","gkx_element","element"),
+  "tbl_dwd_forg_subsidiary_info":("dwd_forg_subsidiary_info","海外机构子公司股权","gkx_element","element"),
+  "tbl_dwd_forg_executive_info":("dwd_forg_executive_info","海外机构高管信息","gkx_element","element"),
+  "tbl_dwd_forg_product_info":("dwd_forg_product_info","海外机构公司经营信息","gkx_element","element"),
+  "tbl_dwd_forg_beneficiary_info":("dwd_forg_beneficiary_info","海外机构受益人信息","gkx_element","element"),
+  "tbl_dwd_forg_act_contro_info":("dwd_forg_act_contro_info","海外机构实控人信息","gkx_element","element"),
+  "tbl_dwd_forg_stock_fin_info":("dwd_forg_stock_fin_info","海外上市企业财务信息","gkx_element","element");
+
+-- =====================================================================
+-- 5. 列与映射边（HAS_COLUMN + AS_*）
+--    VID/边端点/边属性 全覆盖；顶点描述属性列示关键字段。
+-- =====================================================================
+
+-- ---------- 5.1 dwd_zh_paper → Paper + PUBLISHED_IN ----------
+INSERT VERTEX SqlColumn(col_name, col_type, nullable, is_pk, comment) VALUES
+  "col_dwd_zh_paper__id":("id","VARCHAR(64)",false,true,"文献记录唯一主键"),
+  "col_dwd_zh_paper__paper_identifier":("paper_identifier","VARCHAR(512)",true,false,"论文唯一标识编码"),
+  "col_dwd_zh_paper__title_en":("title_en","VARCHAR(1024)",true,false,"英文标题"),
+  "col_dwd_zh_paper__title_zh":("title_zh","VARCHAR(1024)",true,false,"中文标题"),
+  "col_dwd_zh_paper__journal_id":("journal_id","BIGINT",false,false,"关联出版物id"),
+  "col_dwd_zh_paper__volume":("volume","VARCHAR(128)",true,false,"卷号"),
+  "col_dwd_zh_paper__issue":("issue","VARCHAR(128)",true,false,"期号"),
+  "col_dwd_zh_paper__start_page":("start_page","VARCHAR(255)",true,false,"起始页"),
+  "col_dwd_zh_paper__end_page":("end_page","VARCHAR(255)",true,false,"结束页"),
+  "col_dwd_zh_paper__publication_year":("publication_year","VARCHAR(255)",true,false,"发表年份"),
+  "col_dwd_zh_paper__publication_date":("publication_date","VARCHAR(255)",true,false,"发表日期"),
+  "col_dwd_zh_paper__language":("language","TINYINT",true,false,"语言类型"),
+  "col_dwd_zh_paper__is_oa":("is_oa","TINYINT",true,false,"是否开放获取"),
+  "col_dwd_zh_paper__source_url":("source_url","TEXT",true,false,"来源地址");
+INSERT EDGE HAS_COLUMN() VALUES
+  "tbl_dwd_zh_paper"->"col_dwd_zh_paper__id":(),
+  "tbl_dwd_zh_paper"->"col_dwd_zh_paper__paper_identifier":(),
+  "tbl_dwd_zh_paper"->"col_dwd_zh_paper__title_en":(),
+  "tbl_dwd_zh_paper"->"col_dwd_zh_paper__title_zh":(),
+  "tbl_dwd_zh_paper"->"col_dwd_zh_paper__journal_id":(),
+  "tbl_dwd_zh_paper"->"col_dwd_zh_paper__volume":(),
+  "tbl_dwd_zh_paper"->"col_dwd_zh_paper__issue":(),
+  "tbl_dwd_zh_paper"->"col_dwd_zh_paper__start_page":(),
+  "tbl_dwd_zh_paper"->"col_dwd_zh_paper__end_page":(),
+  "tbl_dwd_zh_paper"->"col_dwd_zh_paper__publication_year":(),
+  "tbl_dwd_zh_paper"->"col_dwd_zh_paper__publication_date":(),
+  "tbl_dwd_zh_paper"->"col_dwd_zh_paper__language":(),
+  "tbl_dwd_zh_paper"->"col_dwd_zh_paper__is_oa":(),
+  "tbl_dwd_zh_paper"->"col_dwd_zh_paper__source_url":();
+-- Paper VID + 关键属性
+INSERT EDGE AS_VID(vid_template, transform) VALUES
+  "col_dwd_zh_paper__id"->"tag_Paper":("paper_{id}", null);
+INSERT EDGE AS_VERTEX_PROP(target_prop, transform) VALUES
+  "col_dwd_zh_paper__paper_identifier"->"tag_Paper":("doi", null),
+  "col_dwd_zh_paper__title_en"->"tag_Paper":("title_en", null),
+  "col_dwd_zh_paper__title_zh"->"tag_Paper":("title_zh", null),
+  "col_dwd_zh_paper__publication_year"->"tag_Paper":("publication_year", null),
+  "col_dwd_zh_paper__publication_date"->"tag_Paper":("publication_date", null),
+  "col_dwd_zh_paper__language"->"tag_Paper":("language", null),
+  "col_dwd_zh_paper__is_oa"->"tag_Paper":("is_oa", null),
+  "col_dwd_zh_paper__source_url"->"tag_Paper":("source_url", null);
+-- PUBLISHED_IN：同表的 id 作起点，journal_id 作终点，卷期页作边属性
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_zh_paper__id"->"et_PUBLISHED_IN":("paper_{id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_zh_paper__journal_id"->"et_PUBLISHED_IN":("journal_{journal_id}", null);
+INSERT EDGE AS_EDGE_PROP(target_prop, transform) VALUES
+  "col_dwd_zh_paper__volume"->"et_PUBLISHED_IN":("volume", null),
+  "col_dwd_zh_paper__issue"->"et_PUBLISHED_IN":("issue", null),
+  "col_dwd_zh_paper__start_page"->"et_PUBLISHED_IN":("start_page", null),
+  "col_dwd_zh_paper__end_page"->"et_PUBLISHED_IN":("end_page", null),
+  "col_dwd_zh_paper__publication_year"->"et_PUBLISHED_IN":("publication_year", null);
+
+-- ---------- 5.2 dwd_zh_paper_author → Person + AUTHORED_BY + AFFILIATED_WITH ----------
+INSERT VERTEX SqlColumn(col_name, col_type, nullable, is_pk, comment) VALUES
+  "col_dwd_zh_paper_author__logic_id":("logic_id","VARCHAR(128)",false,true,"逻辑主键"),
+  "col_dwd_zh_paper_author__paper_id":("paper_id","VARCHAR(64)",false,false,"文献id"),
+  "col_dwd_zh_paper_author__author_id":("author_id","VARCHAR(32)",false,false,"作者id"),
+  "col_dwd_zh_paper_author__author_order":("author_order","INT",false,false,"作者顺序"),
+  "col_dwd_zh_paper_author__is_corresponding_author":("is_corresponding_author","TINYINT",true,false,"是否通讯作者"),
+  "col_dwd_zh_paper_author__author_en_name":("author_en_name","VARCHAR(255)",false,false,"作者英文名"),
+  "col_dwd_zh_paper_author__author_zh_name":("author_zh_name","VARCHAR(255)",true,false,"作者中文名"),
+  "col_dwd_zh_paper_author__affiliation_name":("affiliation_name","TEXT",true,false,"所属机构名称");
+INSERT EDGE HAS_COLUMN() VALUES
+  "tbl_dwd_zh_paper_author"->"col_dwd_zh_paper_author__logic_id":(),
+  "tbl_dwd_zh_paper_author"->"col_dwd_zh_paper_author__paper_id":(),
+  "tbl_dwd_zh_paper_author"->"col_dwd_zh_paper_author__author_id":(),
+  "tbl_dwd_zh_paper_author"->"col_dwd_zh_paper_author__author_order":(),
+  "tbl_dwd_zh_paper_author"->"col_dwd_zh_paper_author__is_corresponding_author":(),
+  "tbl_dwd_zh_paper_author"->"col_dwd_zh_paper_author__author_en_name":(),
+  "tbl_dwd_zh_paper_author"->"col_dwd_zh_paper_author__author_zh_name":(),
+  "tbl_dwd_zh_paper_author"->"col_dwd_zh_paper_author__affiliation_name":();
+-- Person VID + 属性
+INSERT EDGE AS_VID(vid_template, transform) VALUES
+  "col_dwd_zh_paper_author__author_id"->"tag_Person":("person_{author_id}", null);
+INSERT EDGE AS_VERTEX_PROP(target_prop, transform) VALUES
+  "col_dwd_zh_paper_author__author_en_name"->"tag_Person":("name_en", null),
+  "col_dwd_zh_paper_author__author_zh_name"->"tag_Person":("name_zh", null);
+-- AUTHORED_BY
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_zh_paper_author__paper_id"->"et_AUTHORED_BY":("paper_{paper_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_zh_paper_author__author_id"->"et_AUTHORED_BY":("person_{author_id}", null);
+INSERT EDGE AS_EDGE_PROP(target_prop, transform) VALUES
+  "col_dwd_zh_paper_author__author_order"->"et_AUTHORED_BY":("author_order", null),
+  "col_dwd_zh_paper_author__is_corresponding_author"->"et_AUTHORED_BY":("is_corresponding", null);
+-- AFFILIATED_WITH（同表：author_id 起点，affiliation_name 终点经 hash 生成 org）
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_zh_paper_author__author_id"->"et_AFFILIATED_WITH":("person_{author_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_zh_paper_author__affiliation_name"->"et_AFFILIATED_WITH":("org_{hash(affiliation_name)}", "hash");
+INSERT EDGE AS_EDGE_PROP(target_prop, transform) VALUES
+  "col_dwd_zh_paper_author__affiliation_name"->"et_AFFILIATED_WITH":("affiliation_name", null);
+
+-- ---------- 5.3 dwd_zh_journal → Journal ----------
+INSERT VERTEX SqlColumn(col_name, col_type, nullable, is_pk, comment) VALUES
+  "col_dwd_zh_journal__logic_id":("logic_id","VARCHAR(128)",false,true,"逻辑主键"),
+  "col_dwd_zh_journal__journal_id":("journal_id","BIGINT",false,false,"期刊id"),
+  "col_dwd_zh_journal__journal_en_name":("journal_en_name","VARCHAR(1024)",true,false,"期刊英文名"),
+  "col_dwd_zh_journal__journal_zh_name":("journal_zh_name","VARCHAR(1024)",true,false,"期刊中文名"),
+  "col_dwd_zh_journal__issn":("issn","VARCHAR(16)",true,false,"ISSN"),
+  "col_dwd_zh_journal__country":("country","VARCHAR(255)",true,false,"国家"),
+  "col_dwd_zh_journal__impact_index":("impact_index","DOUBLE",true,false,"影响因子");
+INSERT EDGE HAS_COLUMN() VALUES
+  "tbl_dwd_zh_journal"->"col_dwd_zh_journal__logic_id":(),
+  "tbl_dwd_zh_journal"->"col_dwd_zh_journal__journal_id":(),
+  "tbl_dwd_zh_journal"->"col_dwd_zh_journal__journal_en_name":(),
+  "tbl_dwd_zh_journal"->"col_dwd_zh_journal__journal_zh_name":(),
+  "tbl_dwd_zh_journal"->"col_dwd_zh_journal__issn":(),
+  "tbl_dwd_zh_journal"->"col_dwd_zh_journal__country":(),
+  "tbl_dwd_zh_journal"->"col_dwd_zh_journal__impact_index":();
+INSERT EDGE AS_VID(vid_template, transform) VALUES
+  "col_dwd_zh_journal__journal_id"->"tag_Journal":("journal_{journal_id}", null);
+INSERT EDGE AS_VERTEX_PROP(target_prop, transform) VALUES
+  "col_dwd_zh_journal__journal_en_name"->"tag_Journal":("name_en", null),
+  "col_dwd_zh_journal__journal_zh_name"->"tag_Journal":("name_zh", null),
+  "col_dwd_zh_journal__issn"->"tag_Journal":("issn", null),
+  "col_dwd_zh_journal__country"->"tag_Journal":("country", null),
+  "col_dwd_zh_journal__impact_index"->"tag_Journal":("impact_index", null);
+
+-- ---------- 5.4 dwd_zh_paper_reference / _citation / _related / _category ----------
+-- reference → CITES
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_zh_paper_reference__paper_id"->"et_CITES":("paper_{paper_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_zh_paper_reference__reference_identifier"->"et_CITES":("paper_{reference_identifier}", null);
+-- citation → CITED_BY
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_zh_paper_citation__paper_id"->"et_CITED_BY":("paper_{paper_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_zh_paper_citation__citation_identifier"->"et_CITED_BY":("paper_{citation_identifier}", null);
+-- related → RELATED_TO
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_zh_paper_related__paper_id"->"et_RELATED_TO":("paper_{paper_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_zh_paper_related__related_paper_identifier"->"et_RELATED_TO":("paper_{related_paper_identifier}", null);
+-- category → HAS_KEYWORD（keywords 文本拆分）
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_zh_paper_category__paper_id"->"et_HAS_KEYWORD":("paper_{paper_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_zh_paper_category__paper_keywords"->"et_HAS_KEYWORD":("keyword_{md5(kw)}", "md5|split");
+
+-- ---------- 5.5 dwd_en_paper → Paper（与 5.1 同构，source=en_paper） ----------
+-- 关键差异：paper_unique_id→doi，journal_id→PUBLISHED_IN 终点
+INSERT EDGE AS_VID(vid_template, transform) VALUES
+  "col_dwd_en_paper__id"->"tag_Paper":("paper_{id}", null);
+INSERT EDGE AS_VERTEX_PROP(target_prop, transform) VALUES
+  "col_dwd_en_paper__paper_unique_id"->"tag_Paper":("doi", null),
+  "col_dwd_en_paper__title_en"->"tag_Paper":("title_en", null),
+  "col_dwd_en_paper__title_cn"->"tag_Paper":("title_zh", null);
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_en_paper__id"->"et_PUBLISHED_IN":("paper_{id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_en_paper__journal_id"->"et_PUBLISHED_IN":("journal_{journal_id}", null);
+
+-- ---------- 5.6 dwd_scholar → Person；_coauthor → COAUTHOR_WITH；_paper_relation → AUTHORED_BY ----------
+INSERT EDGE AS_VID(vid_template, transform) VALUES
+  "col_dwd_scholar__scholar_id"->"tag_Person":("person_{scholar_id}", null);
+INSERT EDGE AS_VERTEX_PROP(target_prop, transform) VALUES
+  "col_dwd_scholar__name_en"->"tag_Person":("name_en", null),
+  "col_dwd_scholar__name_zh"->"tag_Person":("name_zh", null),
+  "col_dwd_scholar__h_index"->"tag_Person":("h_index", null),
+  "col_dwd_scholar__scholar_org_name_zh"->"tag_Person":("scholar_org", null);
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_scholar_coauthor__scholar_id"->"et_COAUTHOR_WITH":("person_{scholar_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_scholar_coauthor__co_scholar_id"->"et_COAUTHOR_WITH":("person_{co_scholar_id}", null);
+INSERT EDGE AS_EDGE_PROP(target_prop, transform) VALUES
+  "col_dwd_scholar_coauthor__co_paper_count"->"et_COAUTHOR_WITH":("co_paper_count", null);
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_scholar_paper_relation__paper_id"->"et_AUTHORED_BY":("paper_{paper_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_scholar_paper_relation__scholar_id"->"et_AUTHORED_BY":("person_{scholar_id}", null);
+-- talent_flag → Person.is_academician（UPSERT，记为 AS_VERTEX_PROP）
+INSERT EDGE AS_VERTEX_PROP(target_prop, transform) VALUES
+  "col_dwd_scholar_talent_flag__academician"->"tag_Person":("is_academician", null);
+
+-- ---------- 5.7 dwd_patent → Patent + INVENTED_BY + APPLIED_BY + CITES/CITED_BY + HAS_KEYWORD ----------
+INSERT EDGE AS_VID(vid_template, transform) VALUES
+  "col_dwd_patent__patent_id"->"tag_Patent":("patent_{patent_id}", null);
+INSERT EDGE AS_VERTEX_PROP(target_prop, transform) VALUES
+  "col_dwd_patent__publication_number"->"tag_Patent":("publication_number", null),
+  "col_dwd_patent__country_code"->"tag_Patent":("country_code", null),
+  "col_dwd_patent__status"->"tag_Patent":("status", null),
+  "col_dwd_patent__granted_number"->"tag_Patent":("granted_number", null);
+-- title/abstract 来自 dwd_patent_title/abstract（JSON text 取值）
+INSERT EDGE AS_VERTEX_PROP(target_prop, transform) VALUES
+  "col_dwd_patent_title__title_localized"->"tag_Patent":("title", "json_text"),
+  "col_dwd_patent_abstract__abstract_localized"->"tag_Patent":("abstract", "json_text");
+-- INVENTED_BY（inventors JSON UNWIND）
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_patent__patent_id"->"et_INVENTED_BY":("patent_{patent_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_patent__inventors"->"et_INVENTED_BY":("person_{hash(name)}", "unwind_json|hash");
+INSERT EDGE AS_EDGE_PROP(target_prop, transform) VALUES
+  "col_dwd_patent__inventors"->"et_INVENTED_BY":("sequence", "unwind_json");
+-- APPLIED_BY（applicants JSON）
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_patent__patent_id"->"et_APPLIED_BY":("patent_{patent_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_patent__applicants"->"et_APPLIED_BY":("org_{hash(name)}", "unwind_json|hash");
+INSERT EDGE AS_EDGE_PROP(target_prop, transform) VALUES
+  "col_dwd_patent__applicants"->"et_APPLIED_BY":("role", "const:applicant"),
+  "col_dwd_patent__applicants"->"et_APPLIED_BY":("sequence", "unwind_json");
+-- CITES / CITED_BY（patent_citations / cited_by JSON）
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_patent__patent_id"->"et_CITES":("patent_{patent_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_patent__patent_citations"->"et_CITES":("patent_{publication_number}", "unwind_json");
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_patent__patent_id"->"et_CITED_BY":("patent_{patent_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_patent__cited_by"->"et_CITED_BY":("patent_{publication_number}", "unwind_json");
+-- HAS_KEYWORD
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_patent__patent_id"->"et_HAS_KEYWORD":("patent_{patent_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_patent__keywords"->"et_HAS_KEYWORD":("keyword_{md5(kw)}", "unwind_json|md5");
+
+-- ---------- 5.8 dwd_zh_project → Project + FUNDED_BY + LEADS + PARTICIPATES_IN + HAS_PARTICIPANT + HAS_KEYWORD ----------
+INSERT EDGE AS_VID(vid_template, transform) VALUES
+  "col_dwd_zh_project__id"->"tag_Project":("project_{id}", null);
+INSERT EDGE AS_VERTEX_PROP(target_prop, transform) VALUES
+  "col_dwd_zh_project__project_number"->"tag_Project":("project_number", null),
+  "col_dwd_zh_project__title"->"tag_Project":("title", null),
+  "col_dwd_zh_project__project_level"->"tag_Project":("project_level", null),
+  "col_dwd_zh_project__funded_amount"->"tag_Project":("funded_amount", null),
+  "col_dwd_zh_project__approval_year"->"tag_Project":("approval_year", null);
+-- FUNDED_BY（funded_institution 经 hash 建 org 桩）
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_zh_project__id"->"et_FUNDED_BY":("project_{id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_zh_project__funded_institution"->"et_FUNDED_BY":("org_{hash(funded_institution)}", "hash");
+INSERT EDGE AS_EDGE_PROP(target_prop, transform) VALUES
+  "col_dwd_zh_project__funded_amount"->"et_FUNDED_BY":("funded_amount", null),
+  "col_dwd_zh_project__fund_category"->"et_FUNDED_BY":("fund_category", null);
+-- LEADS（project_host 经 hash 建 person 桩）
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_zh_project__id"->"et_LEADS":("project_{id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_zh_project__project_host"->"et_LEADS":("person_{hash(project_host)}", "hash");
+-- PARTICIPATES_IN（participating_institution JSON）
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_zh_project__participating_institution"->"et_PARTICIPATES_IN":("org_{hash(inst)}", "unwind_json|hash");
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_zh_project__id"->"et_PARTICIPATES_IN":("project_{id}", null);
+-- HAS_PARTICIPANT（participants JSON）
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_zh_project__id"->"et_HAS_PARTICIPANT":("project_{id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_zh_project__participants"->"et_HAS_PARTICIPANT":("person_{hash(p)}", "unwind_json|hash");
+-- HAS_KEYWORD
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_zh_project__id"->"et_HAS_KEYWORD":("project_{id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_zh_project__keywords"->"et_HAS_KEYWORD":("keyword_{md5(kw)}", "unwind_json|md5");
+-- OUTPUT_OF（dwd_rel_project_paper / _patent）
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_rel_project_paper__paper_id"->"et_OUTPUT_OF":("paper_{paper_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_rel_project_paper__project_id"->"et_OUTPUT_OF":("project_{project_id}", null);
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_rel_project_patent__patent_id"->"et_OUTPUT_OF":("patent_{patent_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_rel_project_patent__project_id"->"et_OUTPUT_OF":("project_{project_id}", null);
+
+-- ---------- 5.9 政策 ----------
+-- dws_zck_policy → Policy + ISSUED_BY + PARENT_POLICY + HAS_KEYWORD
+INSERT EDGE AS_VID(vid_template, transform) VALUES
+  "col_dws_zck_policy__id"->"tag_Policy":("policy_{id}", null);
+INSERT EDGE AS_VERTEX_PROP(target_prop, transform) VALUES
+  "col_dws_zck_policy__title"->"tag_Policy":("title", null),
+  "col_dws_zck_policy__content"->"tag_Policy":("content", null),
+  "col_dws_zck_policy__abs"->"tag_Policy":("abstract", null),
+  "col_dws_zck_policy__policylevel"->"tag_Policy":("policylevel", null),
+  "col_dws_zck_policy__pubtime"->"tag_Policy":("pubtime", null),
+  "col_dws_zck_policy__pubdeptname"->"tag_Policy":("pubdeptname", null);
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dws_zck_policy__id"->"et_ISSUED_BY":("policy_{id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dws_zck_policy__pubdeptname"->"et_ISSUED_BY":("org_{hash(pubdeptname)}", "hash");
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dws_zck_policy__id"->"et_PARENT_POLICY":("policy_{id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dws_zck_policy__pedigree"->"et_PARENT_POLICY":("policy_{parent_id}", "parse_pedigree");
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dws_zck_policy__id"->"et_HAS_KEYWORD":("policy_{id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dws_zck_policy__keywords"->"et_HAS_KEYWORD":("keyword_{md5(kw)}", "split|md5");
+-- dwd_zck_intl_policy → Policy
+INSERT EDGE AS_VID(vid_template, transform) VALUES
+  "col_dwd_zck_intl_policy__recordId"->"tag_Policy":("policy_{recordId}", null);
+INSERT EDGE AS_VERTEX_PROP(target_prop, transform) VALUES
+  "col_dwd_zck_intl_policy__FY_URLTITLE"->"tag_Policy":("title", null),
+  "col_dwd_zck_intl_policy__SY_CONTENT"->"tag_Policy":("content", null),
+  "col_dwd_zck_intl_policy__SY_ABSTRACT"->"tag_Policy":("abstract", null),
+  "col_dwd_zck_intl_policy__IR_URLDATE"->"tag_Policy":("pubtime", null);
+
+-- ---------- 5.10 报告 ----------
+INSERT EDGE AS_VID(vid_template, transform) VALUES
+  "col_dwd_zh_report__report_id"->"tag_Report":("report_{report_id}", null);
+INSERT EDGE AS_VERTEX_PROP(target_prop, transform) VALUES
+  "col_dwd_zh_report__title_cn"->"tag_Report":("title", null),
+  "col_dwd_zh_report__abstract_cn"->"tag_Report":("abstract", null),
+  "col_dwd_zh_report__report_type"->"tag_Report":("report_type", null),
+  "col_dwd_zh_report__preparation_time"->"tag_Report":("preparation_time", null);
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_zh_report__report_id"->"et_REPORTED_BY":("report_{report_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_zh_report__organization"->"et_REPORTED_BY":("org_{hash(org)}", "unwind_json|hash");
+INSERT EDGE AS_VID(vid_template, transform) VALUES
+  "col_dwd_en_report__report_id"->"tag_Report":("report_{report_id}", null);
+INSERT EDGE AS_VERTEX_PROP(target_prop, transform) VALUES
+  "col_dwd_en_report__title_en"->"tag_Report":("title", null),
+  "col_dwd_en_report__abstract_en"->"tag_Report":("abstract", null);
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_en_report__report_id"->"et_REPORTED_BY":("report_{report_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_en_report__source_agency"->"et_REPORTED_BY":("org_{hash(source_agency)}", "hash");
+
+-- ---------- 5.11 国内机构 ----------
+-- dwd_org_reg_info → Organization + LEGAL_REP_OF
+INSERT EDGE AS_VID(vid_template, transform) VALUES
+  "col_dwd_org_reg_info__org_id"->"tag_Organization":("org_{org_id}", null);
+INSERT EDGE AS_VERTEX_PROP(target_prop, transform) VALUES
+  "col_dwd_org_reg_info__name_cn"->"tag_Organization":("name_cn", null),
+  "col_dwd_org_reg_info__external_id"->"tag_Organization":("external_id", null),
+  "col_dwd_org_reg_info__province"->"tag_Organization":("province", null),
+  "col_dwd_org_reg_info__city"->"tag_Organization":("city", null),
+  "col_dwd_org_reg_info__lerep"->"tag_Organization":("legal_rep", null),
+  "col_dwd_org_reg_info__org_type"->"tag_Organization":("org_type", null),
+  "col_dwd_org_reg_info__incorporation_year"->"tag_Organization":("founded_year", null),
+  "col_dwd_org_reg_info__listing_status"->"tag_Organization":("listing_status", null);
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_org_reg_info__lerep"->"et_LEGAL_REP_OF":("person_{hash(lerep)}", "hash");
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_org_reg_info__org_id"->"et_LEGAL_REP_OF":("org_{org_id}", null);
+-- dwd_org_shareholder_info → SHAREHOLDER_OF
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_org_shareholder_info__inv_org_id"->"et_SHAREHOLDER_OF":("org_{inv_org_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_org_shareholder_info__org_id"->"et_SHAREHOLDER_OF":("org_{org_id}", null);
+INSERT EDGE AS_EDGE_PROP(target_prop, transform) VALUES
+  "col_dwd_org_shareholder_info__ownership_percentage"->"et_SHAREHOLDER_OF":("ownership_percentage", null);
+-- dwd_org_executive_info → EXECUTIVE_OF
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_org_executive_info__executives_name"->"et_EXECUTIVE_OF":("person_{hash(executives_name)}", "hash");
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_org_executive_info__org_id"->"et_EXECUTIVE_OF":("org_{org_id}", null);
+INSERT EDGE AS_EDGE_PROP(target_prop, transform) VALUES
+  "col_dwd_org_executive_info__executives_position"->"et_EXECUTIVE_OF":("position", null);
+-- dwd_org_invest_info → INVESTS_IN
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_org_invest_info__org_id"->"et_INVESTS_IN":("org_{org_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_org_invest_info__inv_org_id"->"et_INVESTS_IN":("org_{inv_org_id}", null);
+INSERT EDGE AS_EDGE_PROP(target_prop, transform) VALUES
+  "col_dwd_org_invest_info__investment_amount"->"et_INVESTS_IN":("investment_amount", null),
+  "col_dwd_org_invest_info__investment_ratio"->"et_INVESTS_IN":("investment_ratio", null);
+-- dwd_org_merger_acquisition_info → ACQUIRES
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_org_merger_acquisition_info__acquiring_org_id"->"et_ACQUIRES":("org_{acquiring_org_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_org_merger_acquisition_info__acquired_org_id"->"et_ACQUIRES":("org_{acquired_org_id}", null);
+INSERT EDGE AS_EDGE_PROP(target_prop, transform) VALUES
+  "col_dwd_org_merger_acquisition_info__ma_amount"->"et_ACQUIRES":("ma_amount", null),
+  "col_dwd_org_merger_acquisition_info__currency_code"->"et_ACQUIRES":("currency_code", null);
+-- dwd_org_important_news_info → News + HAS_NEWS
+INSERT EDGE AS_VID(vid_template, transform) VALUES
+  "col_dwd_org_important_news_info__news_id"->"tag_News":("news_{org_id}_{hash(news_title)}", "hash");
+INSERT EDGE AS_VERTEX_PROP(target_prop, transform) VALUES
+  "col_dwd_org_important_news_info__news_title"->"tag_News":("title", null),
+  "col_dwd_org_important_news_info__news_content"->"tag_News":("content", null),
+  "col_dwd_org_important_news_info__news_date"->"tag_News":("release_date", null);
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_org_important_news_info__org_id"->"et_HAS_NEWS":("org_{org_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_org_important_news_info__news_id"->"et_HAS_NEWS":("news_{org_id}_{hash(news_title)}", "hash");
+
+-- ---------- 5.12 国外机构 ----------
+INSERT EDGE AS_VID(vid_template, transform) VALUES
+  "col_dwd_forg_base_info__org_id"->"tag_Organization":("org_{org_id}", null);
+INSERT EDGE AS_VERTEX_PROP(target_prop, transform) VALUES
+  "col_dwd_forg_base_info__name_en"->"tag_Organization":("name_en", null),
+  "col_dwd_forg_base_info__country"->"tag_Organization":("country", null),
+  "col_dwd_forg_base_info__external_id"->"tag_Organization":("external_id", null),
+  "col_dwd_forg_base_info__company_type"->"tag_Organization":("org_type", null),
+  "col_dwd_forg_base_info__incorporation_year"->"tag_Organization":("founded_year", null);
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_forg_subsidiary_info__org_id"->"et_SUBSIDIARY_OF":("org_{org_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_forg_subsidiary_info__affiliate"->"et_SUBSIDIARY_OF":("org_{affiliate}", null);
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_forg_beneficiary_info__bo_name"->"et_BENEFICIAL_OWNER_OF":("person_{hash(bo_name)}", "hash");
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_forg_beneficiary_info__org_id"->"et_BENEFICIAL_OWNER_OF":("org_{org_id}", null);
+INSERT EDGE AS_EDGE_PROP(target_prop, transform) VALUES
+  "col_dwd_forg_beneficiary_info__direct_percent"->"et_BENEFICIAL_OWNER_OF":("direct_percent", null),
+  "col_dwd_forg_beneficiary_info__indirect_percent"->"et_BENEFICIAL_OWNER_OF":("indirect_percent", null),
+  "col_dwd_forg_beneficiary_info__total_percent"->"et_BENEFICIAL_OWNER_OF":("total_percent", null);
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_forg_act_contro_info__entity_name"->"et_ACTUAL_CONTROLLER_OF":("person_{hash(entity_name)}", "hash");
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_forg_act_contro_info__org_id"->"et_ACTUAL_CONTROLLER_OF":("org_{org_id}", null);
+INSERT EDGE AS_EDGE_PROP(target_prop, transform) VALUES
+  "col_dwd_forg_act_contro_info__direct_pct_num"->"et_ACTUAL_CONTROLLER_OF":("direct_pct", null),
+  "col_dwd_forg_act_contro_info__total_pct_num"->"et_ACTUAL_CONTROLLER_OF":("total_pct", null);
+
+-- ---------- 5.13 产业链 ----------
+-- dwd_industry_chain_info → IndustryChain + IndustryNode + HAS_NODE + CHILD_OF + DOWNSTREAM_OF
+INSERT EDGE AS_VID(vid_template, transform) VALUES
+  "col_dwd_industry_chain_info__chain_code"->"tag_IndustryChain":("chain_{chain_code}", null),
+  "col_dwd_industry_chain_info__node_id"->"tag_IndustryNode":("node_{node_id}", null);
+INSERT EDGE AS_VERTEX_PROP(target_prop, transform) VALUES
+  "col_dwd_industry_chain_info__chain_name"->"tag_IndustryChain":("chain_name", null),
+  "col_dwd_industry_chain_info__node_name"->"tag_IndustryNode":("node_name", null),
+  "col_dwd_industry_chain_info__node_type"->"tag_IndustryNode":("node_type", null),
+  "col_dwd_industry_chain_info__level"->"tag_IndustryNode":("level", null),
+  "col_dwd_industry_chain_info__node_stage"->"tag_IndustryNode":("node_stage", null);
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_industry_chain_info__chain_code"->"et_HAS_NODE":("chain_{chain_code}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_industry_chain_info__node_id"->"et_HAS_NODE":("node_{node_id}", null);
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_industry_chain_info__node_id"->"et_CHILD_OF":("node_{node_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_industry_chain_info__parent_id"->"et_CHILD_OF":("node_{parent_id}", null);
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_industry_chain_info__node_id"->"et_DOWNSTREAM_OF":("node_{node_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_industry_chain_info__downstream_link_code"->"et_DOWNSTREAM_OF":("node_{downstream_link_code}", null);
+-- dwd_org_industry_chain_dtl → BELONGS_TO_NODE
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_org_industry_chain_dtl__antitypic"->"et_BELONGS_TO_NODE":("org_{antitypic}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_org_industry_chain_dtl__node_id"->"et_BELONGS_TO_NODE":("node_{node_id}", null);
+INSERT EDGE AS_EDGE_PROP(target_prop, transform) VALUES
+  "col_dwd_org_industry_chain_dtl__chain_score"->"et_BELONGS_TO_NODE":("chain_score", null);
+-- dwd_org_industry_chain_prod_dtl → Product + PRODUCES
+INSERT EDGE AS_VID(vid_template, transform) VALUES
+  "col_dwd_org_industry_chain_prod_dtl__tech_product"->"tag_Product":("product_{md5(tech_product)}", "md5");
+INSERT EDGE AS_VERTEX_PROP(target_prop, transform) VALUES
+  "col_dwd_org_industry_chain_prod_dtl__tech_product"->"tag_Product":("name", null);
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_org_industry_chain_prod_dtl__antitypic"->"et_PRODUCES":("org_{antitypic}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_org_industry_chain_prod_dtl__tech_product"->"et_PRODUCES":("product_{md5(tech_product)}", "md5");
+INSERT EDGE AS_EDGE_PROP(target_prop, transform) VALUES
+  "col_dwd_org_industry_chain_prod_dtl__tech_product_seq"->"et_PRODUCES":("tech_product_seq", null);
+-- dwd_industry_chain_news_info → News + COVERS_CHAIN
+INSERT EDGE AS_VID(vid_template, transform) VALUES
+  "col_dwd_industry_chain_news_info__news_id"->"tag_News":("news_{news_id}", null);
+INSERT EDGE AS_VERTEX_PROP(target_prop, transform) VALUES
+  "col_dwd_industry_chain_news_info__title"->"tag_News":("title", null),
+  "col_dwd_industry_chain_news_info__summary"->"tag_News":("summary", null),
+  "col_dwd_industry_chain_news_info__relaese_date"->"tag_News":("release_date", null);
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_industry_chain_news_info__news_id"->"et_COVERS_CHAIN":("news_{news_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_industry_chain_news_info__chain_code"->"et_COVERS_CHAIN":("chain_{chain_code}", null);
+
+-- =====================================================================
+-- 6. 事件表 → Event + INVOLVED_IN（40 张表同构，统一模板）
+-- =====================================================================
+-- 通用模板（以 dwd_org_company_punish 为例，完整展开）：
+--   org_id   -AS_EDGE_SOURCE-> INVOLVED_IN  {vid_template: org_{org_id}}
+--   penalty_id -AS_EDGE_TARGET-> INVOLVED_IN {vid_template: event_punish_{penalty_id}}
+--   penalty_content / penalty_date / fine_amount -AS_EDGE_PROP-> INVOLVED_IN
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_org_company_punish__org_id"->"et_INVOLVED_IN":("org_{org_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_org_company_punish__penalty_id"->"et_INVOLVED_IN":("event_punish_{penalty_id}", null);
+INSERT EDGE AS_EDGE_PROP(target_prop, transform) VALUES
+  "col_dwd_org_company_punish__penalty_content"->"et_INVOLVED_IN":("content", null),
+  "col_dwd_org_company_punish__penalty_date"->"et_INVOLVED_IN":("occur_date", null),
+  "col_dwd_org_company_punish__fine_amount"->"et_INVOLVED_IN":("amount", null);
+-- 两方事件：dwd_org_bid_info（tender + winner 两条 INVOLVED_IN，role 不同）
+INSERT EDGE AS_EDGE_SOURCE(vid_template, transform) VALUES
+  "col_dwd_org_bid_info__tender_org_id"->"et_INVOLVED_IN":("org_{tender_org_id}", null),
+  "col_dwd_org_bid_info__winner_org_id"->"et_INVOLVED_IN":("org_{winner_org_id}", null);
+INSERT EDGE AS_EDGE_TARGET(vid_template, transform) VALUES
+  "col_dwd_org_bid_info__announcement_title"->"et_INVOLVED_IN":("event_bid_{hash(announcement_title)}", "hash");
+INSERT EDGE AS_EDGE_PROP(target_prop, transform) VALUES
+  "col_dwd_org_bid_info__tender_org_id"->"et_INVOLVED_IN":("role", "const:tender"),
+  "col_dwd_org_bid_info__winner_org_id"->"et_INVOLVED_IN":("role", "const:winner");
+-- 其余事件表同构（event_type / raw_id 见 ontology §4），按上模板展开：
+--   abnormal→abnormal_id, punish→penalty_id, illegal→sv_id, tax_punish→tax_vio_id,
+--   judicial_case→case_id, shixin→dishonest_id, zhixing→exec_person_id, xianxiao→xhfgk_id,
+--   lawsuit→judgment_doc_id, court_filed_case→case_unique_id, court_notice→notice_id,
+--   court_announcement→notice_id, pledge→pledge_id, chattel→reg_no, equity_freeze→judicial_assist_id,
+--   judicial_sale→notice_id, bankruptcy→case_no, change_record→(无id,用hash), recruit→(hash),
+--   financing→(hash), news→news_id。org_id 一律为 AS_EDGE_SOURCE。
+-- 完整展开见生成器 gen_meta.py（按 ontology §4 表驱动批量生成）。
+
+-- =====================================================================
+-- 7. 溯源：SOURCED_FROM / DERIVED_FROM 的列级映射
+-- =====================================================================
+-- DataSource 作为图 Tag 已在 §1 建为 tag_DataSource，其端点关系已在 §3 ENDPOINT 给出
+-- （各业务 Tag -ENDPOINT-> et_SOURCED_FROM -ENDPOINT-> tag_DataSource；
+--   tag_DataSource -ENDPOINT-> et_DERIVED_FROM -ENDPOINT-> tag_DataSource）。
+--
+-- 列级映射（每张源表的主键列 -> AS_EDGE_SOURCE -> et_SOURCED_FROM，目标 vid=ds_{source_table}）
+-- 由 ETL 批次字段驱动（data_source -> source_table，主键 -> source_record_id），
+-- 模式统一，按 mapping.md §0 由生成器批量产出，例如：
+--   col_dwd_patent__patent_id -AS_EDGE_SOURCE-> et_SOURCED_FROM {vid_template: ds_dwd_patent}
+--   col_dwd_patent__patent_id -AS_EDGE_PROP->   et_SOURCED_FROM {target_prop: source_record_id}
+-- DERIVED_FROM（要素表 -> 贴源表）为表级血缘，不涉及列，直接在 gkx_meta 以
+--   ds_{element_table} -DERIVED_FROM-> ds_{raw_table} 表达，由生成器按血缘配置输出。
+
+-- =====================================================================
+-- 装载后校验
+-- =====================================================================
+-- MATCH (t:GraphTag)-[:ENDPOINT]->(e:GraphEdgeType)-[:ENDPOINT]->(t2:GraphTag) RETURN t,e,t2;
+-- MATCH (c:SqlColumn)-[r]->(x) WHERE type(r) STARTS WITH "AS_" RETURN c, type(r), x LIMIT 50;
+-- 未映射列：MATCH (c:SqlColumn) WHERE NOT (c)-[:AS_VID|:AS_VERTEX_PROP|:AS_EDGE_SOURCE|:AS_EDGE_TARGET|:AS_EDGE_PROP]->() RETURN c;

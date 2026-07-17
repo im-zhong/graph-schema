@@ -1,0 +1,508 @@
+-- =====================================================================
+-- Graph DDL — gkx_graph
+-- 仅包含 CREATE SPACE / CREATE TAG / CREATE EDGE / CREATE INDEX
+-- 对应 ontology.md 中的本体设计。
+--
+-- 溯源 (Provenance)：每个 Tag 携带 7 字段溯源块，每个 Edge 携带 4 字段溯源块；
+-- 另设 DataSource 顶点 + SOURCED_FROM / DERIVED_FROM 边支撑反向查询与跨层血缘。
+-- 溯源块定义见下方 PROV_BLOCK / PROV_EDGE_BLOCK 注释。
+-- =====================================================================
+
+-- ---------- A. Space ----------
+CREATE SPACE IF NOT EXISTS gkx_graph (
+  vid_type = FIXED_STRING(128),
+  partition_num = 64,
+  replica_factor = 1,
+  charset = utf8,
+  collate = utf8_bin
+);
+USE gkx_graph;
+
+-- 等待 schema 生效
+-- :sleep 20;
+
+-- =====================================================================
+-- B. Tags
+-- 每个业务 Tag 末尾的 7 字段为标准溯源块 (PROV_BLOCK):
+--   source_system, source_table, source_record_id, source_url,
+--   ingest_batch, ingest_time, source_update_time
+-- =====================================================================
+
+-- ---------- 论文 ----------
+CREATE TAG IF NOT EXISTS Paper (
+  title_en       string,
+  title_zh       string,
+  doi            string,
+  publication_year  string,
+  publication_date  string,
+  language       string,
+  document_type  string,
+  publication_type string,
+  volume         string,
+  issue          string,
+  start_page     string,
+  end_page       string,
+  is_oa          int8,
+  abstract       string,
+  source_url     string,
+  source         string,     -- zh_paper / en_paper (内容判别)
+  source_system      string,
+  source_table       string,
+  source_record_id   string,
+  ingest_batch       string,
+  ingest_time        datetime,
+  source_update_time datetime
+);
+
+-- ---------- 人（学者 + 论文作者） ----------
+CREATE TAG IF NOT EXISTS Person (
+  name_en        string,
+  name_zh        string,
+  avatar         string,
+  email          string,
+  bio            string,
+  scholar_org    string,
+  h_index        int64,
+  paper_nums     int64,
+  citation_nums  int64,
+  is_academician string,     -- 是/否
+  status         int8,
+  source_system      string,
+  source_table       string,
+  source_record_id   string,
+  source_url         string,
+  ingest_batch       string,
+  ingest_time        datetime,
+  source_update_time datetime
+);
+
+-- ---------- 机构（国内机构 / 高校 / 海外机构） ----------
+CREATE TAG IF NOT EXISTS Organization (
+  name_cn          string,
+  name_en          string,
+  external_id      string,   -- 统一社会信用代码 / 海外注册码
+  org_type         string,
+  org_size         string,
+  country          string,
+  province         string,
+  city             string,
+  address          string,
+  postal_code      string,
+  phone            string,
+  email            string,
+  legal_rep        string,
+  listing_status   string,
+  listed_date      datetime,
+  founded_year     int32,
+  registered_capital double,
+  capital_currency string,
+  industry_class   string,
+  org_kind         string,   -- domestic / hels / foreign
+  source_system      string,
+  source_table       string,
+  source_record_id   string,
+  source_url         string,
+  ingest_batch       string,
+  ingest_time        datetime,
+  source_update_time datetime
+);
+
+-- ---------- 期刊 ----------
+CREATE TAG IF NOT EXISTS Journal (
+  journal_id     int64,
+  name_en        string,
+  name_zh        string,
+  abbreviation   string,
+  issn           string,
+  eissn          string,
+  country        string,
+  founded_year   int32,
+  impact_index   double,
+  quartile       string,
+  is_sci         int8,
+  is_warning     int8,
+  is_review      int8,
+  publication_cycle string,
+  sponsor        string,
+  citation_count int64,
+  source_system      string,
+  source_table       string,
+  source_record_id   string,
+  source_url         string,
+  ingest_batch       string,
+  ingest_time        datetime,
+  source_update_time datetime
+);
+
+-- ---------- 专利 ----------
+CREATE TAG IF NOT EXISTS Patent (
+  publication_number  string,
+  application_kind    string,
+  country_code        string,
+  country             string,
+  title               string,
+  abstract            string,
+  language            string,
+  status              string,
+  granted_number      string,
+  application_date    string,
+  publication_date    string,
+  anticipated_expiration date,
+  citation_nums       int64,
+  cited_by_nums       int64,
+  source_system      string,
+  source_table       string,
+  source_record_id   string,
+  source_url         string,
+  ingest_batch       string,
+  ingest_time        datetime,
+  source_update_time datetime
+);
+
+-- ---------- 项目 ----------
+CREATE TAG IF NOT EXISTS Project (
+  project_number   string,
+  title            string,
+  project_source   string,
+  project_level    string,
+  funded_amount    double,
+  discipline       string,
+  discipline_code  string,
+  fund_category    string,
+  funded_region    string,
+  approval_year    int32,
+  approval_time    date,
+  research_period  string,
+  abstract         string,
+  final_report_abstract string,
+  project_page_url string,
+  source           string,   -- zh_project / en_project
+  source_system      string,
+  source_table       string,
+  source_record_id   string,
+  source_url         string,
+  ingest_batch       string,
+  ingest_time        datetime,
+  source_update_time datetime
+);
+
+-- ---------- 政策 ----------
+CREATE TAG IF NOT EXISTS Policy (
+  title          string,
+  content       string,
+  abstract      string,
+  keywords      string,
+  pubtime       date,
+  pubyear       string,
+  policylevel   string,
+  region        string,
+  pubdeptname   string,
+  topic_type    string,
+  doc_type      string,
+  issueno       string,
+  url           string,
+  is_domestic   bool,       -- true 国内, false 国外
+  expiration_date date,
+  source_system      string,
+  source_table       string,
+  source_record_id   string,
+  source_url         string,
+  ingest_batch       string,
+  ingest_time        datetime,
+  source_update_time datetime
+);
+
+-- ---------- 报告 ----------
+CREATE TAG IF NOT EXISTS Report (
+  title            string,
+  abstract         string,
+  keywords         string,
+  report_type      string,
+  page_count       int32,
+  preparation_time date,
+  publication_date string,
+  language         string,
+  source_org       string,
+  is_domestic      bool,
+  source_system      string,
+  source_table       string,
+  source_record_id   string,
+  source_url         string,
+  ingest_batch       string,
+  ingest_time        datetime,
+  source_update_time datetime
+);
+
+-- ---------- 产业链 ----------
+CREATE TAG IF NOT EXISTS IndustryChain (
+  chain_name  string,
+  source_system      string,
+  source_table       string,
+  source_record_id   string,
+  source_url         string,
+  ingest_batch       string,
+  ingest_time        datetime,
+  source_update_time datetime
+);
+
+-- ---------- 产业链节点 ----------
+CREATE TAG IF NOT EXISTS IndustryNode (
+  node_name      string,
+  node_type      int8,      -- 1 大类 2 业务 3 展示
+  level          int8,
+  node_seq       int8,
+  node_imp_level int8,
+  node_stage     int8,      -- 1 上游 2 中游 3 下游
+  node_path      string,
+  source_system      string,
+  source_table       string,
+  source_record_id   string,
+  source_url         string,
+  ingest_batch       string,
+  ingest_time        datetime,
+  source_update_time datetime
+);
+
+-- ---------- 产品 / 技术产品 ----------
+CREATE TAG IF NOT EXISTS Product (
+  name string,
+  source_system      string,
+  source_table       string,
+  source_record_id   string,
+  source_url         string,
+  ingest_batch       string,
+  ingest_time        datetime,
+  source_update_time datetime
+);
+
+-- ---------- 关键词 ----------
+-- 注：Keyword 为跨源共享顶点，顶点级 source_* 记录首次出现来源；
+-- 真正逐源溯源在 HAS_KEYWORD 边上。
+CREATE TAG IF NOT EXISTS Keyword (
+  keyword string,
+  source_system      string,
+  source_table       string,
+  source_record_id   string,
+  source_url         string,
+  ingest_batch       string,
+  ingest_time        datetime,
+  source_update_time datetime
+);
+
+-- ---------- 资讯 ----------
+CREATE TAG IF NOT EXISTS News (
+  title       string,
+  summary     string,
+  content     string,
+  source      string,
+  release_date date,
+  source_system      string,
+  source_table       string,
+  source_record_id   string,
+  source_url         string,
+  ingest_batch       string,
+  ingest_time        datetime,
+  source_update_time datetime
+);
+
+-- ---------- 事件（机构风险/司法/融资等统一超类型） ----------
+CREATE TAG IF NOT EXISTS Event (
+  event_type   string,
+  title        string,
+  content      string,
+  case_no      string,
+  case_cause   string,
+  occur_date   datetime,
+  amount       double,
+  currency     string,
+  status       string,
+  region       string,
+  court_name   string,
+  raw_id       string,      -- 原表记录唯一码
+  source_system      string,
+  source_table       string,
+  source_record_id   string,
+  source_url         string,
+  ingest_batch       string,
+  ingest_time        datetime,
+  source_update_time datetime
+);
+
+-- ---------- 溯源：数据源 ----------
+-- DataSource 本身即溯源终点，不附 PROV_BLOCK
+CREATE TAG IF NOT EXISTS DataSource (
+  source_system  string,   -- gkx_local | gkx_element | external
+  source_table   string,   -- dwd_patent ...
+  table_cn_name  string,
+  tier           string,   -- raw | element
+  library        string,   -- gkx_local / gkx_element
+  description    string
+);
+
+-- =====================================================================
+-- C. Edges
+-- 每条边末尾 4 字段为标准溯源块 (PROV_EDGE_BLOCK):
+--   source_table, source_record_id, ingest_batch, ingest_time
+-- =====================================================================
+
+-- 论文—人—机构—期刊
+CREATE EDGE IF NOT EXISTS AUTHORED_BY (author_order int32, is_corresponding int8,
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS AFFILIATED_WITH (affiliation_name string, source string,
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS PUBLISHED_IN (volume string, issue string, start_page string, end_page string, publication_year string,
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS CITES (ref_identifier string,
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS CITED_BY (citation_identifier string,
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS RELATED_TO (
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS COAUTHOR_WITH (co_paper_count int64,
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS FUNDED_BY (funded_amount double, fund_category string,
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+
+-- 项目—论文—专利
+CREATE EDGE IF NOT EXISTS OUTPUT_OF (
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS LEADS (
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS HAS_PARTICIPANT (
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS PARTICIPATES_IN (
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+
+-- 专利
+CREATE EDGE IF NOT EXISTS INVENTED_BY (sequence int32,
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS APPLIED_BY (role string, sequence int32,
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+
+-- 产业链
+CREATE EDGE IF NOT EXISTS HAS_NODE (
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS CHILD_OF (
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS DOWNSTREAM_OF (
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS BELONGS_TO_NODE (chain_score double,
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS PRODUCES (tech_product_seq int64,
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS COVERS_CHAIN (
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+
+-- 机构股权与治理
+CREATE EDGE IF NOT EXISTS SHAREHOLDER_OF (ownership_percentage double,
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS INVESTS_IN (investment_amount double, investment_ratio double,
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS ACQUIRES (ma_amount double, currency_code string,
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS SUBSIDIARY_OF (
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS EXECUTIVE_OF (position string,
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS LEGAL_REP_OF (
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS BENEFICIAL_OWNER_OF (direct_percent double, indirect_percent double, total_percent double,
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS ACTUAL_CONTROLLER_OF (direct_pct double, total_pct double,
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS HAS_NEWS (
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+
+-- 政策 / 报告
+CREATE EDGE IF NOT EXISTS ISSUED_BY (
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS PARENT_POLICY (
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+CREATE EDGE IF NOT EXISTS REPORTED_BY (
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+
+-- 事件
+CREATE EDGE IF NOT EXISTS INVOLVED_IN (role string,
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+
+-- 跨域主题
+CREATE EDGE IF NOT EXISTS HAS_KEYWORD (
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+
+-- 溯源边
+-- 实体/边 -> 其源表
+CREATE EDGE IF NOT EXISTS SOURCED_FROM (source_record_id string, ingest_batch string, ingest_time datetime);
+-- 源表 -> 源表 (跨层血缘: gkx_local.t_xxx -> gkx_element.dwd_xxx)
+CREATE EDGE IF NOT EXISTS DERIVED_FROM (transform string,
+  source_table string, source_record_id string, ingest_batch string, ingest_time datetime);
+
+-- =====================================================================
+-- D. Indexes
+-- =====================================================================
+-- Tag 索引（按常用检索字段）
+CREATE TAG INDEX IF NOT EXISTS idx_paper_title_en   ON Paper(title_en(256));
+CREATE TAG INDEX IF NOT EXISTS idx_paper_title_zh   ON Paper(title_zh(256));
+CREATE TAG INDEX IF NOT EXISTS idx_paper_doi        ON Paper(doi(191));
+CREATE TAG INDEX IF NOT EXISTS idx_paper_year       ON Paper(publication_year(16));
+
+CREATE TAG INDEX IF NOT EXISTS idx_person_name_en   ON Person(name_en(128));
+CREATE TAG INDEX IF NOT EXISTS idx_person_name_zh   ON Person(name_zh(128));
+
+CREATE TAG INDEX IF NOT EXISTS idx_org_name_cn      ON Organization(name_cn(191));
+CREATE TAG INDEX IF NOT EXISTS idx_org_name_en      ON Organization(name_en(191));
+CREATE TAG INDEX IF NOT EXISTS idx_org_external_id  ON Organization(external_id(64));
+CREATE TAG INDEX IF NOT EXISTS idx_org_country      ON Organization(country(32));
+
+CREATE TAG INDEX IF NOT EXISTS idx_journal_name_en  ON Journal(name_en(191));
+CREATE TAG INDEX IF NOT EXISTS idx_journal_name_zh  ON Journal(name_zh(191));
+CREATE TAG INDEX IF NOT EXISTS idx_journal_issn     ON Journal(issn(16));
+
+CREATE TAG INDEX IF NOT EXISTS idx_patent_pubnum    ON Patent(publication_number(64));
+CREATE TAG INDEX IF NOT EXISTS idx_patent_country   ON Patent(country_code(8));
+
+CREATE TAG INDEX IF NOT EXISTS idx_project_title    ON Project(title(256));
+CREATE TAG INDEX IF NOT EXISTS idx_project_source   ON Project(project_source(64));
+
+CREATE TAG INDEX IF NOT EXISTS idx_policy_title     ON Policy(title(256));
+CREATE TAG INDEX IF NOT EXISTS idx_policy_pubdept   ON Policy(pubdeptname(128));
+CREATE TAG INDEX IF NOT EXISTS idx_policy_level     ON Policy(policylevel(32));
+
+CREATE TAG INDEX IF NOT EXISTS idx_report_title     ON Report(title(256));
+
+CREATE TAG INDEX IF NOT EXISTS idx_keyword           ON Keyword(keyword(128));
+CREATE TAG INDEX IF NOT EXISTS idx_event_type        ON Event(event_type(32));
+CREATE TAG INDEX IF NOT EXISTS idx_event_case_no     ON Event(case_no(64));
+CREATE TAG INDEX IF NOT EXISTS idx_chain_name        ON IndustryChain(chain_name(191));
+CREATE TAG INDEX IF NOT EXISTS idx_node_name         ON IndustryNode(node_name(191));
+CREATE TAG INDEX IF NOT EXISTS idx_product_name      ON Product(name(191));
+
+-- 溯源索引
+CREATE TAG INDEX IF NOT EXISTS idx_ds_table          ON DataSource(source_table(64));
+CREATE TAG INDEX IF NOT EXISTS idx_ds_system         ON DataSource(source_system(32));
+CREATE TAG INDEX IF NOT EXISTS idx_ds_tier           ON DataSource(tier(16));
+CREATE TAG INDEX IF NOT EXISTS idx_prov_source_table ON Paper(source_table(64));   -- 反向溯源示例（可按需为各 Tag 复制）
+CREATE TAG INDEX IF NOT EXISTS idx_prov_ingest_batch ON Paper(ingest_batch(64));
+
+-- 固定点查索引（每个 Tag 一个，便于无属性过滤的直接定位）
+CREATE TAG INDEX IF NOT EXISTS idx_paper_vid   ON Paper();
+CREATE TAG INDEX IF NOT EXISTS idx_person_vid  ON Person();
+CREATE TAG INDEX IF NOT EXISTS idx_org_vid     ON Organization();
+CREATE TAG INDEX IF NOT EXISTS idx_journal_vid ON Journal();
+CREATE TAG INDEX IF NOT EXISTS idx_patent_vid  ON Patent();
+CREATE TAG INDEX IF NOT EXISTS idx_project_vid ON Project();
+CREATE TAG INDEX IF NOT EXISTS idx_policy_vid  ON Policy();
+CREATE TAG INDEX IF NOT EXISTS idx_report_vid  ON Report();
+CREATE TAG INDEX IF NOT EXISTS idx_news_vid    ON News();
+CREATE TAG INDEX IF NOT EXISTS idx_event_vid   ON Event();
+CREATE TAG INDEX IF NOT EXISTS idx_ds_vid      ON DataSource();
+
+-- Edge 索引
+CREATE EDGE INDEX IF NOT EXISTS eidx_authored_by_order ON AUTHORED_BY(author_order);
+CREATE EDGE INDEX IF NOT EXISTS eidx_involved_role     ON INVOLVED_IN(role(32));
+CREATE EDGE INDEX IF NOT EXISTS eidx_shareholder_pct   ON SHAREHOLDER_OF(ownership_percentage);
+CREATE EDGE INDEX IF NOT EXISTS eidx_sourced_batch     ON SOURCED_FROM(ingest_batch(64));
+CREATE EDGE INDEX IF NOT EXISTS eidx_derived_transform ON DERIVED_FROM(transform(64));
+
+-- 重建索引（数据装载后执行）
+-- REBUILD TAG INDEX idx_paper_title_en, idx_person_name_en, idx_org_name_cn, idx_ds_table, idx_prov_source_table;
+-- REBUILD EDGE INDEX eidx_authored_by_order, eidx_sourced_batch;

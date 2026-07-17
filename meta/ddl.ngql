@@ -1,0 +1,117 @@
+-- =====================================================================
+-- Meta-Graph DDL — gkx_meta
+-- 描述「SQL 源表 → 图谱 schema」的映射本身。详见 meta/meta_graph.md。
+--
+-- 设计要点：
+-- - 列为中心 (column-centric)：SqlColumn 为一等顶点，可同时有多条 AS_* 出边。
+-- - 图边类型再具化为 GraphEdgeType 顶点，供 AS_EDGE_* 指向。
+-- - 边端点用方向表达：GraphTag(src) -ENDPOINT-> GraphEdgeType -ENDPOINT-> GraphTag(dst)。
+-- - 不设 GraphProperty：属性名作为 AS_VERTEX_PROP / AS_EDGE_PROP 边上的 target_prop 携带。
+-- - GENERATES_VERTEX / GENERATES_EDGE 可派生，不单列。
+-- =====================================================================
+
+-- ---------- Space ----------
+CREATE SPACE IF NOT EXISTS gkx_meta (
+  vid_type = FIXED_STRING(128),
+  partition_num = 16,
+  replica_factor = 1,
+  charset = utf8,
+  collate = utf8_bin
+);
+USE gkx_meta;
+-- :sleep 20;
+
+-- =====================================================================
+-- A. Tags
+-- =====================================================================
+
+-- ---------- 源 SQL 表 ----------
+CREATE TAG IF NOT EXISTS SqlTable (
+  table_name      string,
+  table_cn_name   string,
+  library         string,   -- gkx_local / gkx_element
+  tier            string    -- raw / element
+);
+
+-- ---------- 源 SQL 列（一等公民） ----------
+CREATE TAG IF NOT EXISTS SqlColumn (
+  col_name    string,
+  col_type    string,   -- VARCHAR(64) / BIGINT / JSON ...
+  nullable    bool,
+  is_pk       bool,
+  comment     string
+);
+
+-- ---------- 图顶点类型 ----------
+CREATE TAG IF NOT EXISTS GraphTag (
+  tag_name    string,
+  vid_format  string    -- 如 paper_{id}
+);
+
+-- ---------- 图边类型（再具化） ----------
+CREATE TAG IF NOT EXISTS GraphEdgeType (
+  edge_name   string
+);
+
+-- =====================================================================
+-- B. Edges
+-- =====================================================================
+
+-- 源表结构
+CREATE EDGE IF NOT EXISTS HAS_COLUMN ();
+
+-- 边端点声明（方向即角色）：
+--   GraphTag(src) -ENDPOINT-> GraphEdgeType -ENDPOINT-> GraphTag(dst)
+CREATE EDGE IF NOT EXISTS ENDPOINT ();
+
+-- 列 -> 图顶点身份
+CREATE EDGE IF NOT EXISTS AS_VID (
+  vid_template  string,   -- 如 paper_{id}
+  transform     string    -- null / hash / md5 / normalize_doi ...
+);
+
+-- 列 -> Tag 属性
+CREATE EDGE IF NOT EXISTS AS_VERTEX_PROP (
+  target_prop   string,   -- 目标属性名，如 title_en
+  transform     string
+);
+
+-- 列 -> 边的起点
+CREATE EDGE IF NOT EXISTS AS_EDGE_SOURCE (
+  vid_template  string,
+  transform     string
+);
+
+-- 列 -> 边的终点
+CREATE EDGE IF NOT EXISTS AS_EDGE_TARGET (
+  vid_template  string,
+  transform     string
+);
+
+-- 列 -> 边属性
+CREATE EDGE IF NOT EXISTS AS_EDGE_PROP (
+  target_prop   string,
+  transform     string
+);
+
+-- =====================================================================
+-- C. Indexes
+-- =====================================================================
+-- 顶点查找
+CREATE TAG INDEX IF NOT EXISTS idx_sqltable_name   ON SqlTable(table_name(64));
+CREATE TAG INDEX IF NOT EXISTS idx_sqltable_vid    ON SqlTable();
+CREATE TAG INDEX IF NOT EXISTS idx_sqlcol_name     ON SqlColumn(col_name(64));
+CREATE TAG INDEX IF NOT EXISTS idx_sqlcol_vid      ON SqlColumn();
+CREATE TAG INDEX IF NOT EXISTS idx_graphtag_name   ON GraphTag(tag_name(64));
+CREATE TAG INDEX IF NOT EXISTS idx_graphtag_vid    ON GraphTag();
+CREATE TAG INDEX IF NOT EXISTS idx_edge_type_name  ON GraphEdgeType(edge_name(64));
+CREATE TAG INDEX IF NOT EXISTS idx_edge_type_vid   ON GraphEdgeType();
+
+-- 边属性索引（影响分析常用）
+CREATE EDGE INDEX IF NOT EXISTS eidx_asvid_tform     ON AS_VID(transform(32));
+CREATE EDGE INDEX IF NOT EXISTS eidx_asvprop_tprop   ON AS_VERTEX_PROP(target_prop(64));
+CREATE EDGE INDEX IF NOT EXISTS eidx_asedgeprop_tprop ON AS_EDGE_PROP(target_prop(64));
+
+-- 重建索引（装载后执行）
+-- REBUILD TAG INDEX idx_sqltable_name, idx_sqlcol_name, idx_graphtag_name, idx_edge_type_name;
+-- REBUILD EDGE INDEX eidx_asvprop_tprop, eidx_asedgeprop_tprop;
